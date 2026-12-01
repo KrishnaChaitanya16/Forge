@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forge-gateway
+  namespace: {{ .Values.namespace.system }}
+  labels:
+    app: forge-gateway
+spec:
+  replicas: {{ .Values.gateway.replicaCount }}
+  selector:
+    matchLabels:
+      app: forge-gateway
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: forge-gateway
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      containers:
+        - name: gateway
+          image: {{ .Values.image.repository }}/forge-gateway:{{ .Values.image.tag }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --port={{ .Values.gateway.port }}
+            - --domain={{ .Values.domain }}
+            - --max-concurrent-restorations={{ .Values.maxConcurrentRestorations }}
+            - --max-pending-restorations={{ .Values.maxPendingRestorations }}
+          ports:
+            - containerPort: {{ .Values.gateway.port }}
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.gateway.port }}
+            initialDelaySeconds: 1
+            periodSeconds: 1
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.gateway.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+        - name: filebeat
+          image: docker.elastic.co/beats/filebeat:8.13.0
+          args: ["-c", "/etc/filebeat/filebeat.yml", "-e"]
+          volumeMounts:
+            - name: filebeat-config
+              mountPath: /etc/filebeat
+            - name: varlog
+              mountPath: /var/log/containers
+              readOnly: true
+          resources:
+            limits:
+              cpu: 100m
+              memory: 64Mi
+      volumes:
+        - name: filebeat-config
+          configMap:
+            name: filebeat-config
+        - name: varlog
+          hostPath:
+            path: /var/log/containers
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: forge-gateway
+  namespace: {{ .Values.namespace.system }}
+spec:
+  selector:
+    app: forge-gateway
+  ports:
+    - port: 80
+      targetPort: {{ .Values.gateway.port }}
+      name: http
+  type: ClusterIP

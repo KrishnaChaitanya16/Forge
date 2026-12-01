@@ -1,0 +1,68 @@
+image:
+  repository: localhost:5000
+  tag: latest
+  pullPolicy: IfNotPresent
+
+domain: dev.local
+
+# Maximum simultaneously active environments
+maxActive: 10
+
+# Maximum concurrent restorations
+maxConcurrentRestorations: 3
+
+# Maximum pending restoration queue depth
+maxPendingRestorations: 5
+
+operator:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+gateway:
+  replicaCount: 1
+  port: 8080
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+
+api:
+  replicaCount: 1
+  port: 8081
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+webhook:
+  replicaCount: 1
+  port: 8082
+  # GitHub webhook secret — override in production
+  githubSecret: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+serviceAccount:
+  create: true
+  name: forge-operator
+
+namespace:
+  system: forge-system
+  gateway: forge-gateway
