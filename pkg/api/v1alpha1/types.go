@@ -10,14 +10,14 @@ import (
 type LifecycleState string
 
 const (
-	StateProvisioning      LifecycleState = "PROVISIONING"
-	StateActive            LifecycleState = "ACTIVE"
-	StateWarmHibernated    LifecycleState = "WARM_HIBERNATED"
-	StateDeepHibernated    LifecycleState = "DEEP_HIBERNATED"
-	StateRestoring         LifecycleState = "RESTORING"
-	StateRestorationFailed LifecycleState = "RESTORATION_FAILED"
-	StateTerminating       LifecycleState = "TERMINATING"
-	StateTerminated        LifecycleState = "TERMINATED"
+	StateProvisioning       LifecycleState = "PROVISIONING"
+	StateActive             LifecycleState = "ACTIVE"
+	StateWarmHibernated     LifecycleState = "WARM_HIBERNATED"
+	StateDeepHibernated     LifecycleState = "DEEP_HIBERNATED"
+	StateRestoring          LifecycleState = "RESTORING"
+	StateRestorationFailed  LifecycleState = "RESTORATION_FAILED"
+	StateTerminating        LifecycleState = "TERMINATING"
+	StateTerminated         LifecycleState = "TERMINATED"
 	StateProvisioningFailed LifecycleState = "PROVISIONING_FAILED"
 )
 
@@ -50,13 +50,13 @@ const (
 )
 
 const (
-	ForgeOwnedLabel          = "forge.dev/owned"
-	EnvironmentLabel         = "forge.dev/environment"
-	MaxHibernatedWorkloads   = 20
-	ForgeGroup               = "forge.dev"
-	ForgeVersion             = "v1alpha1"
-	EnvironmentKind          = "Environment"
-	EnvironmentResource      = "environments"
+	ForgeOwnedLabel        = "forge.dev/owned"
+	EnvironmentLabel       = "forge.dev/environment"
+	MaxHibernatedWorkloads = 20
+	ForgeGroup             = "forge.dev"
+	ForgeVersion           = "v1alpha1"
+	EnvironmentKind        = "Environment"
+	EnvironmentResource    = "environments"
 )
 
 // +kubebuilder:object:root=true
