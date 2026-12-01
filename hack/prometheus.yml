@@ -1,0 +1,19 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: forge-operator
+    static_configs:
+      - targets: ['operator:8083']
+
+  - job_name: forge-gateway
+    static_configs:
+      - targets: ['gateway:8080']
+
+  - job_name: forge-api
+    static_configs:
+      - targets: ['api:8081']
+
+  - job_name: forge-webhook
+    static_configs:
+      - targets: ['webhook:8082']
