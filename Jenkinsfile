@@ -1,0 +1,127 @@
+pipeline {
+    agent any
+
+    environment {
+        DOCKER_HUB_USER = 'krishnachaitanya1605'
+        IMG_TAG         = "${GIT_COMMIT[0..6]}"
+        LOCAL_REGISTRY  = 'localhost:5000'
+    }
+
+    triggers {
+        githubPush()
+    }
+
+    stages {
+
+        stage('Quality') {
+            steps {
+                sh 'go fmt ./...'
+                sh 'test -z "$(gofmt -l .)" || (echo "gofmt issues found" && exit 1)'
+                sh 'go vet ./...'
+                sh 'golangci-lint run ./...'
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh 'go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest'
+                sh '''
+                    KUBEBUILDER_ASSETS=$(setup-envtest use 1.31.0 --bin-dir /tmp/envtest-bin -p path)
+                    export KUBEBUILDER_ASSETS
+                    go test -race -count=1 ./...
+                '''
+            }
+        }
+
+        stage('Build') {
+            steps {
+                sh "docker build -f Dockerfile.operator -t ${DOCKER_HUB_USER}/forge-operator:${IMG_TAG} ."
+                sh "docker build -f Dockerfile.gateway  -t ${DOCKER_HUB_USER}/forge-gateway:${IMG_TAG}  ."
+                sh "docker build -f Dockerfile.api      -t ${DOCKER_HUB_USER}/forge-api:${IMG_TAG}      ."
+                sh "docker build -f Dockerfile.webhook  -t ${DOCKER_HUB_USER}/forge-webhook:${IMG_TAG}  ."
+            }
+        }
+
+        stage('Trivy Scan') {
+            steps {
+                sh "trivy image --severity HIGH,CRITICAL --exit-code 1 ${DOCKER_HUB_USER}/forge-operator:${IMG_TAG}"
+                sh "trivy image --severity HIGH,CRITICAL --exit-code 1 ${DOCKER_HUB_USER}/forge-gateway:${IMG_TAG}"
+                sh "trivy image --severity HIGH,CRITICAL --exit-code 1 ${DOCKER_HUB_USER}/forge-api:${IMG_TAG}"
+                sh "trivy image --severity HIGH,CRITICAL --exit-code 1 ${DOCKER_HUB_USER}/forge-webhook:${IMG_TAG}"
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                // Reads credentials from Vault when available.
+                // Currently uses Jenkins credential store as a placeholder.
+                // To switch to Vault: replace withCredentials block with:
+                //   sh "vault read -field=password secret/forge/dockerhub | docker login -u ${DOCKER_HUB_USER} --password-stdin"
+                withCredentials([usernamePassword(
+                    credentialsId: 'dockerhub-credentials',
+                    usernameVariable: 'DH_USER',
+                    passwordVariable: 'DH_PASS'
+                )]) {
+                    sh 'echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin'
+                }
+                sh "docker push ${DOCKER_HUB_USER}/forge-operator:${IMG_TAG}"
+                sh "docker push ${DOCKER_HUB_USER}/forge-gateway:${IMG_TAG}"
+                sh "docker push ${DOCKER_HUB_USER}/forge-api:${IMG_TAG}"
+                sh "docker push ${DOCKER_HUB_USER}/forge-webhook:${IMG_TAG}"
+            }
+        }
+
+        stage('Push to Local Registry') {
+            steps {
+                sh "docker tag ${DOCKER_HUB_USER}/forge-operator:${IMG_TAG} ${LOCAL_REGISTRY}/forge-operator:${IMG_TAG}"
+                sh "docker tag ${DOCKER_HUB_USER}/forge-gateway:${IMG_TAG}  ${LOCAL_REGISTRY}/forge-gateway:${IMG_TAG}"
+                sh "docker tag ${DOCKER_HUB_USER}/forge-api:${IMG_TAG}      ${LOCAL_REGISTRY}/forge-api:${IMG_TAG}"
+                sh "docker tag ${DOCKER_HUB_USER}/forge-webhook:${IMG_TAG}  ${LOCAL_REGISTRY}/forge-webhook:${IMG_TAG}"
+                sh "docker push ${LOCAL_REGISTRY}/forge-operator:${IMG_TAG}"
+                sh "docker push ${LOCAL_REGISTRY}/forge-gateway:${IMG_TAG}"
+                sh "docker push ${LOCAL_REGISTRY}/forge-api:${IMG_TAG}"
+                sh "docker push ${LOCAL_REGISTRY}/forge-webhook:${IMG_TAG}"
+            }
+        }
+
+        stage('Apply CRDs') {
+            steps {
+                sh 'kubectl apply -f config/crd/'
+            }
+        }
+
+        stage('Helm Deploy') {
+            steps {
+                sh """
+                    helm upgrade --install forge charts/forge \
+                        --set image.tag=${IMG_TAG} \
+                        --set image.repository=${LOCAL_REGISTRY} \
+                        --namespace forge-system --create-namespace \
+                        --wait --timeout 120s
+                """
+            }
+        }
+
+        stage('Verify') {
+            steps {
+                sh 'kubectl rollout status deployment/forge-operator -n forge-system --timeout=120s'
+                sh 'kubectl rollout status deployment/forge-gateway  -n forge-system --timeout=120s'
+                sh 'kubectl rollout status deployment/forge-api      -n forge-system --timeout=120s'
+                sh 'kubectl rollout status deployment/forge-webhook  -n forge-system --timeout=120s'
+                sh 'bash hack/smoke-test.sh'
+            }
+        }
+    }
+
+    post {
+        always {
+            sh 'docker logout || true'
+        }
+        success {
+            echo "Pipeline passed — Forge ${IMG_TAG} deployed to Minikube"
+        }
+        failure {
+            echo "Pipeline failed — check logs above"
+        }
+    }
+}
