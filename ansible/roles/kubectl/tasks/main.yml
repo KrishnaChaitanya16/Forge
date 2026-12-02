@@ -1,0 +1,7 @@
+- name: Install kubectl
+  become: true
+  ansible.builtin.get_url:
+    url: "https://dl.k8s.io/release/{{ kubectl_version }}/bin/linux/amd64/kubectl"
+    dest: /usr/local/bin/kubectl
+    mode: "0755"
+  # Idempotent: get_url skips the download when the file already exists.

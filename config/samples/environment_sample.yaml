@@ -1,0 +1,23 @@
+# A minimal preview environment. Fields omitted here get the CRD defaults.
+apiVersion: forge.dev/v1alpha1
+kind: Environment
+metadata:
+  name: payments-pr-101
+spec:
+  repository: payments
+  pullRequest: 101
+  owner: octocat
+  baseBranch: main
+  baseRepo: team-a/payments
+  image:
+    repository: sample-app
+    tag: pr-101-abc123
+    port: 8080
+  lifecycle:
+    priority: normal
+    warmHibernateAfter: 15m
+    deepHibernateAfter: 2h
+    ttl: 72h
+  drift:
+    policy: warn
+    commitThreshold: 10

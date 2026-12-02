@@ -1,0 +1,18 @@
+# Versions are pinned so every team member gets the same toolchain.
+kubectl_version: "v1.31.2"
+minikube_version: "v1.34.0"
+helm_version: "v3.16.2"
+registry_port: 5000
+registry_host: "host.minikube.internal:{{ registry_port }}"
+vault_image: "hashicorp/vault:1.17"
+vault_port: 8200
+minikube_cpus: 4
+minikube_memory: 6144
+
+# Secrets are read from the environment of whoever runs the playbook and are
+# never written to the repo. Anything unset is generated for local use.
+dockerhub_username: "{{ lookup('env', 'DOCKERHUB_USERNAME') | default('', true) }}"
+dockerhub_password: "{{ lookup('env', 'DOCKERHUB_PASSWORD') | default('', true) }}"
+github_webhook_secret: "{{ lookup('env', 'GITHUB_WEBHOOK_SECRET') | default(lookup('password', '/dev/null length=32 chars=hexdigits'), true) }}"
+forge_api_token: "{{ lookup('env', 'FORGE_API_TOKEN') | default(lookup('password', '/dev/null length=64 chars=hexdigits'), true) }}"
+vault_dev_root_token: "{{ lookup('env', 'VAULT_DEV_ROOT_TOKEN') | default('forge-dev-root', true) }}"

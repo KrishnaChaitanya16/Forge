@@ -1,0 +1,20 @@
+- name: Install Docker engine
+  become: true
+  ansible.builtin.apt:
+    name: [docker.io]
+    state: present
+    update_cache: true
+
+- name: Start and enable Docker
+  become: true
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Let the current user run docker without sudo
+  become: true
+  ansible.builtin.user:
+    name: "{{ ansible_user_id }}"
+    groups: docker
+    append: true

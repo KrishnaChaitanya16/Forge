@@ -1,0 +1,9 @@
+# Elasticsearch refuses to start with the kernel default vm.max_map_count.
+- name: Raise vm.max_map_count for Elasticsearch
+  become: true
+  ansible.posix.sysctl:
+    name: vm.max_map_count
+    value: "262144"
+    state: present
+    sysctl_set: true
+    reload: true
