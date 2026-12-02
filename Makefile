@@ -44,8 +44,12 @@ lint:
 	golangci-lint run ./...
 
 .PHONY: check
-check: fmt vet
-	@echo "fmt and vet passed"
+check: fmt vet helm-lint
+	@echo "fmt, vet and helm-lint passed"
+
+.PHONY: helm-lint
+helm-lint:
+	helm lint charts/forge
 
 # ─── Test ─────────────────────────────────────────────────────────────────────
 
