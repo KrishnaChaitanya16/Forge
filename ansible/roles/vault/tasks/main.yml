@@ -1,0 +1,50 @@
+# Dev-mode Vault: in-memory and auto-unsealed. Fine for a course project; never for production.
+- name: Run Vault dev server
+  community.docker.docker_container:
+    name: vault
+    image: "{{ vault_image }}"
+    state: started
+    restart_policy: unless-stopped
+    capabilities: [IPC_LOCK]
+    published_ports:
+      - "{{ vault_port }}:8200"
+    env:
+      VAULT_DEV_ROOT_TOKEN_ID: "{{ vault_dev_root_token }}"
+      VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+
+- name: Wait for Vault
+  ansible.builtin.uri:
+    url: "http://localhost:{{ vault_port }}/v1/sys/health"
+    status_code: [200, 429]
+  register: vault_up
+  retries: 15
+  delay: 2
+  until: vault_up.status in [200, 429]
+
+# Dev mode is in-memory, so seeding runs every time and overwrites with the same values.
+- name: Seed Docker Hub credentials
+  ansible.builtin.command: >
+    docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN={{ vault_dev_root_token }}
+    vault vault kv put secret/forge/dockerhub
+    username={{ dockerhub_username | quote }} password={{ dockerhub_password | quote }}
+  no_log: true
+  changed_when: true
+
+- name: Seed GitHub webhook secret
+  ansible.builtin.command: >
+    docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN={{ vault_dev_root_token }}
+    vault vault kv put secret/forge/github-webhook secret={{ github_webhook_secret | quote }}
+  no_log: true
+  changed_when: true
+
+- name: Seed Forge API token
+  ansible.builtin.command: >
+    docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN={{ vault_dev_root_token }}
+    vault vault kv put secret/forge/api-token token={{ forge_api_token | quote }}
+  no_log: true
+  changed_when: true
+
+- name: Warn when Docker Hub credentials were not provided
+  ansible.builtin.debug:
+    msg: "DOCKERHUB_USERNAME/DOCKERHUB_PASSWORD were empty; export them and re-run before the pipeline's Docker Hub push stage."
+  when: dockerhub_username == '' or dockerhub_password == ''

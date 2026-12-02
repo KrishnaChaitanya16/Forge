@@ -1,0 +1,13 @@
+# Sets up a laptop for Forge development: docker, kubectl, minikube, helm, the local
+# registry, Vault (dev server, seeded) and the host prerequisites for ELK.
+# Run:  ansible-playbook -i ansible/inventory.yml ansible/site.yml --ask-become-pass
+- name: Provision Forge development machine
+  hosts: all
+  roles:
+    - docker
+    - kubectl
+    - minikube
+    - helm
+    - registry
+    - vault
+    - elk

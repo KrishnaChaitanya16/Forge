@@ -1,0 +1,21 @@
+# Named volume keeps pushed images across container removal; the restart policy
+# keeps the registry up across laptop reboots.
+- name: Run the local image registry
+  community.docker.docker_container:
+    name: registry
+    image: registry:2
+    state: started
+    restart_policy: unless-stopped
+    published_ports:
+      - "{{ registry_port }}:5000"
+    volumes:
+      - registry-data:/var/lib/registry
+
+- name: Wait for the registry to answer
+  ansible.builtin.uri:
+    url: "http://localhost:{{ registry_port }}/v2/"
+    status_code: 200
+  register: registry_up
+  retries: 10
+  delay: 2
+  until: registry_up.status == 200
