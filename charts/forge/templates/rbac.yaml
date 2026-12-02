@@ -19,6 +19,14 @@ rules:
   - apiGroups: ["forge.dev"]
     resources: ["environments/finalizers"]
     verbs: ["update"]
+  # Pods (digest lookup + workload inventory)
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  # StatefulSets, DaemonSets (workload inventory)
+  - apiGroups: ["apps"]
+    resources: ["statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
   # Namespaces
   - apiGroups: [""]
     resources: ["namespaces"]
