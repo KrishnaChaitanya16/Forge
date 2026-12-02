@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 func TestConstants_AreDefined(t *testing.T) {
@@ -52,5 +53,26 @@ func TestDriftStatus_GetLastRebuildAt_IsNilSafe(t *testing.T) {
 	var d *DriftStatus
 	if d.GetLastRebuildAt() != nil {
 		t.Fatalf("nil receiver must return nil")
+	}
+}
+
+func TestScheme_RegistersEnvironmentTypes(t *testing.T) {
+	s := runtime.NewScheme()
+	if err := AddToScheme(s); err != nil {
+		t.Fatalf("AddToScheme: %v", err)
+	}
+	gvks, _, err := s.ObjectKinds(&Environment{})
+	if err != nil {
+		t.Fatalf("Environment not registered: %v", err)
+	}
+	if len(gvks) == 0 || gvks[0].Kind != "Environment" {
+		t.Errorf("unexpected GVKs: %v", gvks)
+	}
+	gvks, _, err = s.ObjectKinds(&EnvironmentList{})
+	if err != nil {
+		t.Fatalf("EnvironmentList not registered: %v", err)
+	}
+	if len(gvks) == 0 || gvks[0].Kind != "EnvironmentList" {
+		t.Errorf("unexpected GVKs: %v", gvks)
 	}
 }

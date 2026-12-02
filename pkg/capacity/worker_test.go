@@ -9,6 +9,7 @@ import (
 	"github.com/KrishnaChaitanya16/Forge/pkg/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -157,5 +158,81 @@ func TestWorker_EvictionPicksOldestAmongEqualPriority(t *testing.T) {
 	}
 	if victim.Name != "older" {
 		t.Errorf("expected victim=older, got %s", victim.Name)
+	}
+}
+
+func TestWorker_Admit_ReturnsErrOnCtxCancel(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(scheme()).Build()
+	w := NewWorker(c, 10)
+	// Do NOT start Run — Admit will block until ctx cancelled.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	err := w.Admit(ctx, "env-1", v1alpha1.PriorityNormal)
+	if err == nil {
+		t.Fatal("expected error on ctx cancellation, got nil")
+	}
+}
+
+func TestWorker_ConcurrentAdmits_Serialised(t *testing.T) {
+	// 10 goroutines all admit simultaneously — none should race.
+	c := fake.NewClientBuilder().
+		WithScheme(scheme()).
+		WithStatusSubresource(&v1alpha1.Environment{}).
+		Build()
+	w := NewWorker(c, 20) // generous cap so no eviction
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	const n = 10
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			errs <- w.Admit(ctx, fmt.Sprintf("env-%d", i), v1alpha1.PriorityNormal)
+		}(i)
+	}
+	for i := 0; i < n; i++ {
+		if err := <-errs; err != nil {
+			t.Errorf("concurrent Admit %d: %v", i, err)
+		}
+	}
+}
+
+func TestWorker_Release_AllowsNextAdmit(t *testing.T) {
+	// Fill to capacity, release one slot, verify HasFreeSlot returns true.
+	env0 := makeEnv("e0", v1alpha1.StateActive, v1alpha1.PriorityNormal, 5)
+	env1 := makeEnv("e1", v1alpha1.StateActive, v1alpha1.PriorityNormal, 3)
+	c := fake.NewClientBuilder().
+		WithScheme(scheme()).
+		WithStatusSubresource(&v1alpha1.Environment{}).
+		WithObjects(env0, env1).
+		Build()
+	w := NewWorker(c, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	// Confirm full
+	ok, _ := w.HasFreeSlot(ctx)
+	if ok {
+		t.Fatal("expected no free slot with 2/2 active")
+	}
+
+	// Simulate env0 transitioning out of ACTIVE by patching its state
+	patch := client.MergeFrom(env0.DeepCopy())
+	env0.Status.LifecycleState = v1alpha1.StateWarmHibernated
+	if err := c.Status().Patch(ctx, env0, patch); err != nil {
+		t.Fatalf("patch env0 state: %v", err)
+	}
+	w.Release("e0")
+
+	// Now there should be a free slot
+	ok, err := w.HasFreeSlot(ctx)
+	if err != nil {
+		t.Fatalf("HasFreeSlot: %v", err)
+	}
+	if !ok {
+		t.Error("expected free slot after Release")
 	}
 }
