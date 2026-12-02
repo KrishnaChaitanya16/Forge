@@ -3,6 +3,10 @@ image:
   tag: latest
   pullPolicy: IfNotPresent
 
+# Registry used by the operator to pull preview environment images inside Minikube.
+# Must be reachable from inside the cluster — host.minikube.internal:5000, not localhost:5000.
+previewRegistry: host.minikube.internal:5000
+
 domain: dev.local
 
 # Maximum simultaneously active environments

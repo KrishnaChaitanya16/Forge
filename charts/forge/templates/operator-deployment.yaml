@@ -24,7 +24,7 @@ spec:
             - --max-active={{ .Values.maxActive }}
             - --domain={{ .Values.domain }}
             - --gateway-namespace={{ .Values.namespace.system }}
-            - --registry={{ .Values.image.repository }}
+            - --registry={{ .Values.previewRegistry }}
           env:
             - name: POD_NAMESPACE
               valueFrom:
