@@ -1,0 +1,161 @@
+package capacity
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/KrishnaChaitanya16/Forge/pkg/api/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+func scheme() *runtime.Scheme {
+	s := runtime.NewScheme()
+	_ = v1alpha1.AddToScheme(s)
+	return s
+}
+
+func makeEnv(name string, state v1alpha1.LifecycleState, priority string, activityOffsetMinutes int) *v1alpha1.Environment {
+	t := metav1.NewTime(time.Now().Add(-time.Duration(activityOffsetMinutes) * time.Minute))
+	env := &v1alpha1.Environment{}
+	env.Name = name
+	env.Spec.Lifecycle.Priority = priority
+	env.Status.LifecycleState = state
+	env.Status.LastActivityAt = &t
+	return env
+}
+
+func TestWorker_AdmitUnderCapacity(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(scheme()).WithStatusSubresource(&v1alpha1.Environment{}).Build()
+	w := NewWorker(c, 10)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	if err := w.Admit(ctx, "env-1", v1alpha1.PriorityNormal); err != nil {
+		t.Fatalf("Admit under capacity: %v", err)
+	}
+}
+
+func TestWorker_HasFreeSlot_True(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(scheme()).Build()
+	w := NewWorker(c, 10)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	ok, err := w.HasFreeSlot(ctx)
+	if err != nil {
+		t.Fatalf("HasFreeSlot: %v", err)
+	}
+	if !ok {
+		t.Error("expected free slot with 0 active environments")
+	}
+}
+
+func TestWorker_HasFreeSlot_False(t *testing.T) {
+	envs := make([]runtime.Object, 3)
+	for i := range envs {
+		e := makeEnv(fmt.Sprintf("env-%d", i), v1alpha1.StateActive, v1alpha1.PriorityNormal, i)
+		envs[i] = e
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme()).WithRuntimeObjects(envs...).Build()
+	w := NewWorker(c, 3) // maxActive = 3, all 3 slots taken
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	ok, err := w.HasFreeSlot(ctx)
+	if err != nil {
+		t.Fatalf("HasFreeSlot: %v", err)
+	}
+	if ok {
+		t.Error("expected no free slot with 3/3 active")
+	}
+}
+
+func TestWorker_AdmitAtCapacity_EvictsLowPriority(t *testing.T) {
+	// 2 active low-priority envs, maxActive=2, admit a normal-priority one
+	env0 := makeEnv("low-0", v1alpha1.StateActive, v1alpha1.PriorityLow, 10)
+	env1 := makeEnv("low-1", v1alpha1.StateActive, v1alpha1.PriorityLow, 5)
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme()).
+		WithStatusSubresource(&v1alpha1.Environment{}).
+		WithObjects(env0, env1).
+		Build()
+	w := NewWorker(c, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	if err := w.Admit(ctx, "new-normal", v1alpha1.PriorityNormal); err != nil {
+		t.Fatalf("Admit should evict a low env: %v", err)
+	}
+}
+
+func TestWorker_AdmitAtCapacity_AllPinned_ReturnsError(t *testing.T) {
+	env0 := makeEnv("pinned-0", v1alpha1.StateActive, v1alpha1.PriorityPinned, 10)
+	env1 := makeEnv("pinned-1", v1alpha1.StateActive, v1alpha1.PriorityPinned, 5)
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme()).
+		WithStatusSubresource(&v1alpha1.Environment{}).
+		WithObjects(env0, env1).
+		Build()
+	w := NewWorker(c, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	err := w.Admit(ctx, "new-env", v1alpha1.PriorityNormal)
+	if err == nil {
+		t.Fatal("expected error when all slots are pinned")
+	}
+}
+
+func TestWorker_Release_NonBlocking(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(scheme()).Build()
+	w := NewWorker(c, 10)
+	// Release without calling Run — must not block
+	done := make(chan struct{})
+	go func() {
+		w.Release("env-1")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Release blocked without Run running")
+	}
+}
+
+func TestWorker_EvictionPicksOldestAmongEqualPriority(t *testing.T) {
+	// Two low-priority envs — older one (10m ago) should be evicted first
+	older := makeEnv("older", v1alpha1.StateActive, v1alpha1.PriorityLow, 10)
+	newer := makeEnv("newer", v1alpha1.StateActive, v1alpha1.PriorityLow, 1)
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme()).
+		WithStatusSubresource(&v1alpha1.Environment{}).
+		WithObjects(older, newer).
+		Build()
+	w := NewWorker(c, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	victim, err := w.pickEvictionVictim(ctx, v1alpha1.PriorityNormal)
+	if err != nil {
+		t.Fatalf("pickEvictionVictim: %v", err)
+	}
+	if victim == nil {
+		t.Fatal("expected a victim")
+	}
+	if victim.Name != "older" {
+		t.Errorf("expected victim=older, got %s", victim.Name)
+	}
+}
