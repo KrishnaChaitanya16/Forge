@@ -5,16 +5,28 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/scheme"
 )
 
-var (
-	SchemeGroupVersion = schema.GroupVersion{Group: ForgeGroup, Version: ForgeVersion}
-	SchemeBuilder      = &scheme.Builder{GroupVersion: SchemeGroupVersion}
-	AddToScheme        = SchemeBuilder.AddToScheme
+// Group, version and kind names.
+const (
+	ForgeGroup      = "forge.dev"
+	ForgeVersion    = "v1alpha1"
+	EnvironmentKind = "Environment"
+)
 
-	EnvironmentGroupVersionKind = schema.GroupVersionKind{
-		Group:   ForgeGroup,
-		Version: ForgeVersion,
-		Kind:    EnvironmentKind,
-	}
+var (
+	// GroupVersion is the API group/version of Forge resources.
+	GroupVersion = schema.GroupVersion{Group: ForgeGroup, Version: ForgeVersion}
+	// SchemeGroupVersion is an alias of GroupVersion.
+	SchemeGroupVersion = GroupVersion
+	// SchemeBuilder registers the Forge types.
+	SchemeBuilder = &scheme.Builder{GroupVersion: GroupVersion}
+	// AddToScheme adds the Forge types to a scheme.
+	AddToScheme = SchemeBuilder.AddToScheme
+
+	// GroupVersionKind is required by metav1.NewControllerRef so the Environment
+	// can own its Namespace; without it cascade deletion silently does not happen.
+	GroupVersionKind = GroupVersion.WithKind(EnvironmentKind)
+	// EnvironmentGroupVersionKind is an alias of GroupVersionKind.
+	EnvironmentGroupVersionKind = GroupVersionKind
 )
 
 func init() {
