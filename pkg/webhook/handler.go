@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/KrishnaChaitanya16/Forge/pkg/api/v1alpha1"
+	"github.com/KrishnaChaitanya16/Forge/pkg/metrics"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -49,12 +50,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if h.webhookSecret != "" {
 		if !verifySignature(body, r.Header.Get("X-Hub-Signature-256"), h.webhookSecret) {
+			metrics.RecordWebhookSignatureError()
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
 	}
 
 	eventType := r.Header.Get("X-GitHub-Event")
+	metrics.RecordWebhookEvent(eventType)
 	logger := log.FromContext(r.Context()).WithValues("event", eventType)
 
 	var handleErr error
@@ -197,6 +200,7 @@ func (h *Handler) maybePredictiveWake(ctx context.Context, env *v1alpha1.Environ
 
 	log.FromContext(ctx).Info("predictive wake triggered",
 		"env", env.Name, "event", eventType, "action", action)
+	metrics.RecordPredictiveWakeTriggered(eventType)
 
 	patch := client.MergeFrom(env.DeepCopy())
 	env.Status.LifecycleState = v1alpha1.StateRestoring
@@ -232,6 +236,7 @@ func (h *Handler) runDriftCheck(ctx context.Context, env *v1alpha1.Environment, 
 
 	if err != nil {
 		env.Status.Drift.LastCheckError = err.Error()
+		metrics.RecordDriftCheck("error")
 	} else {
 		threshold := env.Spec.Drift.CommitThreshold
 		if threshold == 0 {
@@ -241,6 +246,11 @@ func (h *Handler) runDriftCheck(ctx context.Context, env *v1alpha1.Environment, 
 		env.Status.Drift.BranchPoint = result.BranchPoint
 		env.Status.Drift.Stale = result.CommitsBehind >= threshold
 		env.Status.Drift.LastCheckError = ""
+		if env.Status.Drift.Stale {
+			metrics.RecordDriftCheck("stale")
+		} else {
+			metrics.RecordDriftCheck("clean")
+		}
 	}
 
 	return h.client.Status().Patch(ctx, env, patch)
@@ -254,7 +264,11 @@ func (h *Handler) patchHeadSHA(ctx context.Context, env *v1alpha1.Environment, s
 	}
 	patch := client.MergeFrom(env.DeepCopy())
 	env.Status.HeadSHA = sha
-	return h.client.Status().Patch(ctx, env, patch)
+	if err := h.client.Status().Patch(ctx, env, patch); err != nil {
+		return err
+	}
+	metrics.RecordHeadSHAUpdate()
+	return nil
 }
 
 // ── lookup helpers ────────────────────────────────────────────────────────────
