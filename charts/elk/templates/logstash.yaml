@@ -1,0 +1,86 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logstash-config
+  namespace: {{ .Values.namespace }}
+data:
+  logstash.conf: |
+    input {
+      beats {
+        port => {{ .Values.logstash.beatsPort }}
+      }
+    }
+
+    filter {
+      if [kubernetes][namespace] =~ /^forge/ {
+        json {
+          source => "message"
+          target => "log"
+          skip_on_invalid_json => true
+        }
+        mutate {
+          add_field => {
+            "component" => "%{[kubernetes][container][name]}"
+            "forge_namespace" => "%{[kubernetes][namespace]}"
+          }
+        }
+      }
+    }
+
+    output {
+      elasticsearch {
+        hosts => ["http://elasticsearch:9200"]
+        index => "forge-logs-%{+YYYY.MM.dd}"
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logstash
+  namespace: {{ .Values.namespace }}
+spec:
+  replicas: {{ .Values.logstash.replicas }}
+  selector:
+    matchLabels:
+      app: logstash
+  template:
+    metadata:
+      labels:
+        app: logstash
+    spec:
+      containers:
+        - name: logstash
+          image: {{ .Values.logstash.image }}:{{ .Values.logstash.tag }}
+          ports:
+            - containerPort: {{ .Values.logstash.beatsPort }}
+              name: beats
+          readinessProbe:
+            tcpSocket:
+              port: {{ .Values.logstash.beatsPort }}
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            failureThreshold: 10
+          resources:
+            {{- toYaml .Values.logstash.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /usr/share/logstash/pipeline/logstash.conf
+              subPath: logstash.conf
+      volumes:
+        - name: config
+          configMap:
+            name: logstash-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: logstash
+  namespace: {{ .Values.namespace }}
+spec:
+  selector:
+    app: logstash
+  ports:
+    - port: {{ .Values.logstash.beatsPort }}
+      name: beats
+  type: ClusterIP

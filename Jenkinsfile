@@ -5,6 +5,8 @@ pipeline {
         DOCKER_HUB_USER = 'krishnachaitanya1605'
         IMG_TAG         = "${GIT_COMMIT[0..6]}"
         LOCAL_REGISTRY  = 'localhost:5000'
+        VAULT_ADDR      = "${env.VAULT_ADDR ?: 'http://localhost:8200'}"
+        VAULT_TOKEN     = credentials('vault-token')
     }
 
     triggers {
@@ -53,17 +55,12 @@ pipeline {
 
         stage('Push to Docker Hub') {
             steps {
-                // Reads credentials from Vault when available.
-                // Currently uses Jenkins credential store as a placeholder.
-                // To switch to Vault: replace withCredentials block with:
-                //   sh "vault read -field=password secret/forge/dockerhub | docker login -u ${DOCKER_HUB_USER} --password-stdin"
-                withCredentials([usernamePassword(
-                    credentialsId: 'dockerhub-credentials',
-                    usernameVariable: 'DH_USER',
-                    passwordVariable: 'DH_PASS'
-                )]) {
-                    sh 'echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin'
-                }
+                // Pull credentials from Vault (dev server seeded by Ansible vault role)
+                sh '''
+                    DH_USER=$(vault kv get -field=username secret/forge/dockerhub)
+                    DH_PASS=$(vault kv get -field=password secret/forge/dockerhub)
+                    echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin
+                '''
                 sh "docker push ${DOCKER_HUB_USER}/forge-operator:${IMG_TAG}"
                 sh "docker push ${DOCKER_HUB_USER}/forge-gateway:${IMG_TAG}"
                 sh "docker push ${DOCKER_HUB_USER}/forge-api:${IMG_TAG}"
@@ -92,13 +89,20 @@ pipeline {
 
         stage('Helm Deploy') {
             steps {
-                sh """
+                // Read webhook secret from Vault and pass it to Helm
+                sh '''
+                    WEBHOOK_SECRET=$(vault kv get -field=secret secret/forge/github-webhook)
                     helm upgrade --install forge charts/forge \
                         --set image.tag=${IMG_TAG} \
                         --set image.repository=${LOCAL_REGISTRY} \
+                        --set webhookSecret="${WEBHOOK_SECRET}" \
                         --namespace forge-system --create-namespace \
                         --wait --timeout 120s
-                """
+
+                    helm upgrade --install elk charts/elk \
+                        --namespace forge-logging --create-namespace \
+                        --wait --timeout 300s
+                '''
             }
         }
 
@@ -109,6 +113,15 @@ pipeline {
                 sh 'kubectl rollout status deployment/forge-api      -n forge-system --timeout=120s'
                 sh 'kubectl rollout status deployment/forge-webhook  -n forge-system --timeout=120s'
                 sh 'bash hack/smoke-test.sh'
+            }
+        }
+
+        stage('Import Kibana Dashboards') {
+            steps {
+                sh '''
+                    KIBANA_URL=http://$(kubectl get nodes -o jsonpath="{.items[0].status.addresses[0].address}"):30601
+                    KIBANA_URL=${KIBANA_URL} bash hack/kibana/import-dashboards.sh
+                '''
             }
         }
     }

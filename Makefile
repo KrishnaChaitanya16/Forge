@@ -166,6 +166,24 @@ envtest:
 tools: controller-gen envtest
 	go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.61.0
 
+# ─── ELK Stack ────────────────────────────────────────────────────────────────
+
+.PHONY: deploy-elk
+deploy-elk:
+	helm upgrade --install elk charts/elk \
+		--namespace forge-logging --create-namespace \
+		--wait --timeout 300s
+
+.PHONY: undeploy-elk
+undeploy-elk:
+	helm uninstall elk -n forge-logging || true
+	kubectl delete namespace forge-logging --ignore-not-found
+
+.PHONY: kibana-dashboards
+kibana-dashboards:
+	KIBANA_URL=$$(minikube service kibana -n forge-logging --url) \
+		bash hack/kibana/import-dashboards.sh
+
 # ─── Help ─────────────────────────────────────────────────────────────────────
 
 .PHONY: help
@@ -178,4 +196,5 @@ help:
 	@echo "Generate:   generate  manifests"
 	@echo "Docker:     docker-build  docker-push  docker-push-local"
 	@echo "Deploy:     apply-crds  deploy  undeploy  rollout-status"
+	@echo "ELK:        deploy-elk  undeploy-elk  kibana-dashboards"
 	@echo "Tools:      tools  controller-gen  envtest"

@@ -1,0 +1,42 @@
+namespace: forge-logging
+
+elasticsearch:
+  image: docker.elastic.co/elasticsearch/elasticsearch
+  tag: "8.13.0"
+  replicas: 1
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+  storage: 5Gi
+  storageClass: standard
+
+logstash:
+  image: docker.elastic.co/logstash/logstash
+  tag: "8.13.0"
+  replicas: 1
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  beatsPort: 5044
+
+kibana:
+  image: docker.elastic.co/kibana/kibana
+  tag: "8.13.0"
+  replicas: 1
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  serviceType: NodePort
+  nodePort: 30601
