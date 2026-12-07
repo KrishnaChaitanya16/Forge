@@ -1,7 +1,8 @@
-BINARY_OPERATOR  := forge-operator
-BINARY_GATEWAY   := forge-gateway
-BINARY_API       := forge-api
-BINARY_WEBHOOK   := forge-webhook
+BINARY_OPERATOR   := forge-operator
+BINARY_GATEWAY    := forge-gateway
+BINARY_API        := forge-api
+BINARY_WEBHOOK    := forge-webhook
+BINARY_SAMPLEAPP  := forge-sampleapp
 
 IMG_REPO         ?= krishnachaitanya16
 IMG_TAG          ?= $(shell git rev-parse --short HEAD)
@@ -14,12 +15,13 @@ ENVTEST_K8S_VER  := 1.31.0
 
 .PHONY: build
 build:
-	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_OPERATOR)  ./cmd/operator
-	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_GATEWAY)   ./cmd/gateway
-	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_API)       ./cmd/api
-	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_WEBHOOK)   ./cmd/webhook
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_OPERATOR)   ./cmd/operator
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_GATEWAY)    ./cmd/gateway
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_API)        ./cmd/api
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_WEBHOOK)    ./cmd/webhook
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_SAMPLEAPP)  ./sampleapp
 
-.PHONY: build-operator build-gateway build-api build-webhook
+.PHONY: build-operator build-gateway build-api build-webhook build-sampleapp
 build-operator:
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_OPERATOR) ./cmd/operator
 build-gateway:
@@ -28,6 +30,8 @@ build-api:
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_API) ./cmd/api
 build-webhook:
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_WEBHOOK) ./cmd/webhook
+build-sampleapp:
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(BINARY_SAMPLEAPP) ./sampleapp
 
 # ─── Code quality ─────────────────────────────────────────────────────────────
 
@@ -84,10 +88,11 @@ manifests: controller-gen
 
 .PHONY: docker-build
 docker-build:
-	docker build -f Dockerfile.operator -t $(IMG_REPO)/forge-operator:$(IMG_TAG) .
-	docker build -f Dockerfile.gateway  -t $(IMG_REPO)/forge-gateway:$(IMG_TAG)  .
-	docker build -f Dockerfile.api      -t $(IMG_REPO)/forge-api:$(IMG_TAG)      .
-	docker build -f Dockerfile.webhook  -t $(IMG_REPO)/forge-webhook:$(IMG_TAG)  .
+	docker build -f Dockerfile.operator   -t $(IMG_REPO)/forge-operator:$(IMG_TAG)   .
+	docker build -f Dockerfile.gateway    -t $(IMG_REPO)/forge-gateway:$(IMG_TAG)    .
+	docker build -f Dockerfile.api        -t $(IMG_REPO)/forge-api:$(IMG_TAG)        .
+	docker build -f Dockerfile.webhook    -t $(IMG_REPO)/forge-webhook:$(IMG_TAG)    .
+	docker build -f Dockerfile.sampleapp  -t $(IMG_REPO)/forge-sampleapp:$(IMG_TAG)  .
 
 .PHONY: docker-push
 docker-push:
