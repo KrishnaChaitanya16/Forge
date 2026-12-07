@@ -65,6 +65,18 @@ func TestReconciler_Provisioning_CreatesAllResourcesAndBecomesActive(t *testing.
 	}
 }
 
+func TestReconciler_Provisioning_AsksForCapacityOnlyOnce(t *testing.T) {
+	f := newFixture(t)
+	f.reconcile() // finalizer
+	f.reconcile() // admitted, creates the namespace, waits for readiness
+	f.reconcile() // requeue while still provisioning
+	f.reconcile()
+	if got := f.admitter.admits.Load(); got != 1 {
+		t.Fatalf("Admit called %d times; an environment that already holds a namespace "+
+			"must not be re-admitted, or it can be refused mid-provisioning", got)
+	}
+}
+
 func TestReconciler_Provisioning_DuplicateReconcileIsIdempotent(t *testing.T) {
 	f := newFixture(t)
 	f.provisionToActive()

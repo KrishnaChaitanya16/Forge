@@ -41,11 +41,14 @@ func TestMain(m *testing.M) {
 }
 
 // countingAdmitter records capacity releases.
-type countingAdmitter struct{ released atomic.Int32 }
+type countingAdmitter struct{ released, admits atomic.Int32 }
 
-func (a *countingAdmitter) Admit(context.Context, string, string) error { return nil }
-func (a *countingAdmitter) HasFreeSlot(context.Context) (bool, error)   { return true, nil }
-func (a *countingAdmitter) Release(string)                              { a.released.Add(1) }
+func (a *countingAdmitter) Admit(context.Context, string, string) error {
+	a.admits.Add(1)
+	return nil
+}
+func (a *countingAdmitter) HasFreeSlot(context.Context) (bool, error) { return true, nil }
+func (a *countingAdmitter) Release(string)                            { a.released.Add(1) }
 
 type fixture struct {
 	t        *testing.T
