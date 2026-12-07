@@ -9,16 +9,14 @@ spec:
   baseBranch: main
   baseRepo: team-a/sampleapp
   image:
-    repository: host.minikube.internal:5000/forge-sampleapp
+    repository: forge-sampleapp
     tag: latest
     port: 8080
   resources:
-    requests:
-      cpu: "100m"
-      memory: "64Mi"
-    limits:
-      cpu: "250m"
-      memory: "128Mi"
+    cpuRequest: "100m"
+    memoryRequest: "64Mi"
+    cpuLimit: "250m"
+    memoryLimit: "128Mi"
   lifecycle:
     warmHibernateAfter: "15m"
     deepHibernateAfter: "2h"
