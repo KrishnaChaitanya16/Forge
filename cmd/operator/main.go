@@ -12,9 +12,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/KrishnaChaitanya16/Forge/pkg/api/v1alpha1"
+	"github.com/KrishnaChaitanya16/Forge/pkg/capacity"
 	"github.com/KrishnaChaitanya16/Forge/pkg/controller"
 	"github.com/KrishnaChaitanya16/Forge/pkg/lifecycle"
 	"github.com/KrishnaChaitanya16/Forge/pkg/provisioner"
@@ -66,15 +68,22 @@ func run() error {
 		return fmt.Errorf("create manager: %w", err)
 	}
 
-	// TODO(capacity): replace with capacity.NewWorker(mgr.GetClient(), maxActive)
-	// once the capacity worker lands. Until then every environment is admitted.
-	_ = maxActive
+	// The capacity worker is the single goroutine that makes admission decisions. It
+	// runs under the manager (leader-elected, like the reconciler that calls it), so
+	// it stops cleanly on shutdown.
+	worker := capacity.NewWorker(mgr.GetClient(), maxActive)
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		worker.Run(ctx)
+		return nil
+	})); err != nil {
+		return fmt.Errorf("add capacity worker: %w", err)
+	}
 
 	if err := (&controller.EnvironmentReconciler{
 		Client:         mgr.GetClient(),
 		Domain:         domain,
 		Provisioner:    provisioner.New(mgr.GetClient(), gatewayNamespace, registry),
-		CapacityWorker: controller.AdmitAll{},
+		CapacityWorker: worker,
 		Recorder:       mgr.GetEventRecorderFor("forge-operator"),
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setup controller: %w", err)
