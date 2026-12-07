@@ -94,7 +94,14 @@ func (m *Manager) evaluateOne(ctx context.Context, env *v1alpha1.Environment) {
 		return
 	}
 
-	// Only ACTIVE environments are evaluated for inactivity.
+	// A warm-hibernated environment escalates to deep hibernation once it has been
+	// idle past the deep threshold. Without this it would stay warm until its TTL.
+	if state == v1alpha1.StateWarmHibernated {
+		m.maybeDeepen(ctx, env, now)
+		return
+	}
+
+	// Only ACTIVE environments are evaluated for the remaining inactivity rules.
 	if state != v1alpha1.StateActive {
 		return
 	}
@@ -148,6 +155,27 @@ func (m *Manager) evaluateOne(ctx context.Context, env *v1alpha1.Environment) {
 		m.patchState(ctx, env, v1alpha1.StateDeepHibernated, "idle beyond deep-hibernate threshold")
 	case warmAfter > 0 && idle > warmAfter:
 		m.patchState(ctx, env, v1alpha1.StateWarmHibernated, "idle beyond warm-hibernate threshold")
+	}
+}
+
+// maybeDeepen moves a WARM_HIBERNATED environment to DEEP_HIBERNATED when it has
+// been idle longer than the deep threshold. Idle time runs from the last real
+// activity, which a restore resets, so a freshly woken environment is not
+// immediately pushed back down.
+func (m *Manager) maybeDeepen(ctx context.Context, env *v1alpha1.Environment, now time.Time) {
+	if env.Spec.Lifecycle.Priority == v1alpha1.PriorityPinned {
+		return
+	}
+	lastSeen := env.Status.ActiveSince
+	if env.Status.LastActivityAt != nil {
+		lastSeen = env.Status.LastActivityAt
+	}
+	if lastSeen == nil {
+		return
+	}
+	_, deepAfter := HibernationThresholds(env.Spec.Lifecycle)
+	if deepAfter > 0 && now.Sub(lastSeen.Time) > deepAfter {
+		m.patchState(ctx, env, v1alpha1.StateDeepHibernated, "idle beyond deep-hibernate threshold")
 	}
 }
 
