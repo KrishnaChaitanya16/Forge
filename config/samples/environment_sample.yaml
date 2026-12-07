@@ -1,23 +1,30 @@
-# A minimal preview environment. Fields omitted here get the CRD defaults.
 apiVersion: forge.dev/v1alpha1
 kind: Environment
 metadata:
-  name: payments-pr-101
+  name: sampleapp-pr-1
 spec:
-  repository: payments
-  pullRequest: 101
-  owner: octocat
+  repository: sampleapp
+  pullRequest: 1
+  owner: alice
   baseBranch: main
-  baseRepo: team-a/payments
+  baseRepo: team-a/sampleapp
   image:
-    repository: sample-app
-    tag: pr-101-abc123
+    repository: host.minikube.internal:5000/forge-sampleapp
+    tag: latest
     port: 8080
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
   lifecycle:
+    warmHibernateAfter: "15m"
+    deepHibernateAfter: "2h"
+    ttl: "24h"
     priority: normal
-    warmHibernateAfter: 15m
-    deepHibernateAfter: 2h
-    ttl: 72h
   drift:
     policy: warn
     commitThreshold: 10
+    maxAge: "72h"
