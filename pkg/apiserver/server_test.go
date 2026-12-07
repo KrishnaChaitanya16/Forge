@@ -257,3 +257,83 @@ func TestList_ContentType(t *testing.T) {
 func nn(name string) types.NamespacedName {
 	return types.NamespacedName{Name: name}
 }
+
+func TestRestore_DeepHibernated_Returns202(t *testing.T) {
+	_, h := newServer(makeEnv("payments-pr-42", "DEEP_HIBERNATED"))
+	rec := do(t, h, http.MethodPost, "/api/v1/environments/payments-pr-42/restore",
+		`{"trigger":"predictive"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Errorf("expected 202, got %d", rec.Code)
+	}
+}
+
+func TestRestore_RestorationFailed_CanBeRetried(t *testing.T) {
+	srv, h := newServer(makeEnv("payments-pr-42", "RESTORATION_FAILED"))
+	rec := do(t, h, http.MethodPost, "/api/v1/environments/payments-pr-42/restore",
+		`{"trigger":"manual"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", rec.Code)
+	}
+	var env v1alpha1.Environment
+	_ = srv.client.Get(context.Background(), nn("payments-pr-42"), &env)
+	if env.Status.LifecycleState != v1alpha1.StateRestoring {
+		t.Errorf("expected RESTORING, got %q", env.Status.LifecycleState)
+	}
+}
+
+func TestRestore_EmptyTrigger_DefaultsToManual(t *testing.T) {
+	srv, h := newServer(makeEnv("payments-pr-42", "WARM_HIBERNATED"))
+	rec := do(t, h, http.MethodPost, "/api/v1/environments/payments-pr-42/restore", `{}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", rec.Code)
+	}
+	var env v1alpha1.Environment
+	_ = srv.client.Get(context.Background(), nn("payments-pr-42"), &env)
+	if env.Status.RestorationTrigger != "manual" {
+		t.Errorf("expected trigger=manual, got %q", env.Status.RestorationTrigger)
+	}
+}
+
+func TestPin_AlreadyPinned_IsIdempotent(t *testing.T) {
+	env := makeEnv("payments-pr-42", "ACTIVE")
+	env.Spec.Lifecycle.Priority = "pinned"
+	_, h := newServer(env)
+	rec := do(t, h, http.MethodPost, "/api/v1/environments/payments-pr-42/pin", "")
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("expected 204, got %d", rec.Code)
+	}
+}
+
+func TestGet_ResponseFields(t *testing.T) {
+	_, h := newServer(makeEnv("payments-pr-42", "ACTIVE"))
+	rec := do(t, h, http.MethodGet, "/api/v1/environments/payments-pr-42", "")
+	var env envSummary
+	_ = json.Unmarshal(rec.Body.Bytes(), &env)
+	if env.Repository != "payments" {
+		t.Errorf("unexpected repository %q", env.Repository)
+	}
+	if env.PR != 42 {
+		t.Errorf("unexpected PR %d", env.PR)
+	}
+	if env.Owner != "alice" {
+		t.Errorf("unexpected owner %q", env.Owner)
+	}
+}
+
+func TestRestore_Terminated_Returns410(t *testing.T) {
+	_, h := newServer(makeEnv("payments-pr-42", "TERMINATED"))
+	rec := do(t, h, http.MethodPost, "/api/v1/environments/payments-pr-42/restore",
+		`{"trigger":"manual"}`)
+	if rec.Code != http.StatusGone {
+		t.Errorf("expected 410, got %d", rec.Code)
+	}
+}
+
+func TestRestore_Restoring_Returns202WithoutPatch(t *testing.T) {
+	_, h := newServer(makeEnv("payments-pr-42", "RESTORING"))
+	rec := do(t, h, http.MethodPost, "/api/v1/environments/payments-pr-42/restore",
+		`{"trigger":"manual"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Errorf("expected 202, got %d", rec.Code)
+	}
+}

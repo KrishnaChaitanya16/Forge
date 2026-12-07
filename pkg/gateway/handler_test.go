@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -416,4 +417,129 @@ func TestHealthHandler(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d", rec.Code)
 	}
+}
+
+// ── RESTORING state joins in-progress wake (waitForWake path) ─────────────────
+
+func TestServeHTTP_RestoringState_JoinsExistingWake(t *testing.T) {
+	env := makeEnv("payments-pr-1", "RESTORING")
+	h, fc := newTestHandler(env)
+
+	// No goroutine currently owns the lock — waitForWake will start a poll goroutine.
+	// After a short delay, mark it ACTIVE so the poll succeeds.
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		fc.mu.Lock()
+		fc.envs["payments-pr-1"].Status.LifecycleState = v1alpha1.StateActive
+		fc.mu.Unlock()
+	}()
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "payments-pr-1.preview.local"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	// Either proxied (200/503 from missing backend) or successfully waited.
+	// What we verify: no panic, and not a 404 (env was found).
+	if rec.Code == http.StatusNotFound {
+		t.Errorf("unexpected 404; env should have been found")
+	}
+}
+
+// ── wakeLock: error propagated to all waiters ─────────────────────────────────
+
+func TestWakeLock_ReleaseWithError_PropagatesError(t *testing.T) {
+	wl := newWakeLock()
+	ch, owner := wl.acquire("env-a")
+	if !owner {
+		t.Fatal("first acquire should be owner")
+	}
+
+	// Second caller joins.
+	ch2, owner2 := wl.acquire("env-a")
+	if owner2 {
+		t.Fatal("second acquire should not be owner")
+	}
+	if ch != ch2 {
+		t.Fatal("second caller should get same channel")
+	}
+
+	wl.release("env-a", errors.New("restore failed"))
+
+	err, ok := <-ch
+	if !ok {
+		t.Fatal("channel should have delivered error before close")
+	}
+	if err == nil || err.Error() != "restore failed" {
+		t.Errorf("expected 'restore failed', got %v", err)
+	}
+}
+
+// ── wakeLock: re-acquire after release starts a new cycle ────────────────────
+
+func TestWakeLock_ReacquireAfterRelease(t *testing.T) {
+	wl := newWakeLock()
+	ch1, owner1 := wl.acquire("env-a")
+	if !owner1 {
+		t.Fatal("expected owner")
+	}
+	wl.release("env-a", nil)
+	// Drain closed channel.
+	for range ch1 {
+	}
+
+	ch2, owner2 := wl.acquire("env-a")
+	if !owner2 {
+		t.Fatal("re-acquire should return owner=true after release")
+	}
+	wl.release("env-a", nil)
+	for range ch2 {
+	}
+}
+
+// ── RestoreSemaphore: context cancel while waiting ────────────────────────────
+
+func TestRestoreSemaphore_ContextCancel(t *testing.T) {
+	sem := NewRestoreSemaphore(1, 5)
+	_ = sem.Acquire(context.Background()) // fill the slot
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+	}()
+
+	err := sem.Acquire(ctx)
+	if err == nil {
+		t.Error("expected context cancel error")
+	}
+	sem.Release()
+}
+
+// ── RestoreSemaphore: PendingCount accurate ───────────────────────────────────
+
+func TestRestoreSemaphore_PendingCount(t *testing.T) {
+	sem := NewRestoreSemaphore(1, 5)
+	_ = sem.Acquire(context.Background()) // fill slot
+
+	ready := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		close(ready)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = sem.Acquire(ctx)
+		close(done)
+	}()
+	<-ready
+	time.Sleep(10 * time.Millisecond) // let goroutine reach Acquire
+	if sem.PendingCount() != 1 {
+		t.Errorf("expected pending=1, got %d", sem.PendingCount())
+	}
+	sem.Release()
+	<-done
+	if sem.PendingCount() != 0 {
+		t.Errorf("expected pending=0 after release, got %d", sem.PendingCount())
+	}
+	sem.Release()
 }
