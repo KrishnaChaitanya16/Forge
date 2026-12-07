@@ -52,6 +52,9 @@ spec:
       containers:
         - name: logstash
           image: {{ .Values.logstash.image }}:{{ .Values.logstash.tag }}
+          env:
+            - name: LS_JAVA_OPTS
+              value: "-Xms128m -Xmx128m"
           ports:
             - containerPort: {{ .Values.logstash.beatsPort }}
               name: beats
