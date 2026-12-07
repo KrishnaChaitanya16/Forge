@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/KrishnaChaitanya16/Forge/pkg/api/v1alpha1"
+	"github.com/KrishnaChaitanya16/Forge/pkg/provisioner"
 )
 
 func TestReconciler_Provisioning_CreatesAllResourcesAndBecomesActive(t *testing.T) {
@@ -46,6 +47,11 @@ func TestReconciler_Provisioning_CreatesAllResourcesAndBecomesActive(t *testing.
 		if !f.exists(check.kind, check.name) {
 			t.Errorf("%T %q was not created", check.kind, check.name)
 		}
+	}
+	ing := &networkingv1.Ingress{}
+	f.exists(ing, f.name)
+	if p := ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Port.Number; p != provisioner.GatewayServicePort {
+		t.Errorf("Ingress backend port = %d, want the gateway Service port %d", p, provisioner.GatewayServicePort)
 	}
 	if d := f.deployment(f.name); d.Labels[v1alpha1.ForgeOwnedLabel] != "true" {
 		t.Errorf("Deployment is missing the %s label; deep hibernation would skip it", v1alpha1.ForgeOwnedLabel)

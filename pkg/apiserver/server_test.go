@@ -337,3 +337,12 @@ func TestRestore_Restoring_Returns202WithoutPatch(t *testing.T) {
 		t.Errorf("expected 202, got %d", rec.Code)
 	}
 }
+
+func TestHealthz_ReturnsOK(t *testing.T) {
+	_, h := newServer()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /healthz = %d, want 200; the Helm chart probes this path", rec.Code)
+	}
+}

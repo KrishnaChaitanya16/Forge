@@ -17,6 +17,11 @@ import (
 // GatewayServiceName is the in-namespace alias for the shared gateway.
 const GatewayServiceName = "forge-gateway"
 
+// GatewayServicePort is the port the shared gateway Service listens on (the chart
+// maps it to the gateway container's port). The Ingress backend must use the
+// Service port, not the container port.
+const GatewayServicePort = 80
+
 // EnsureService creates or updates the app Service (named env.Name).
 func (p *Provisioner) EnsureService(ctx context.Context, env *v1alpha1.Environment, nsName string) error {
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: env.Name, Namespace: nsName}}
@@ -74,7 +79,7 @@ func (p *Provisioner) EnsureIngress(ctx context.Context, env *v1alpha1.Environme
 					Path: "/", PathType: &pathType,
 					Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{
 						Name: GatewayServiceName,
-						Port: networkingv1.ServiceBackendPort{Number: 8080},
+						Port: networkingv1.ServiceBackendPort{Number: GatewayServicePort},
 					}},
 				}},
 			}},

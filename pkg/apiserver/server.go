@@ -30,6 +30,11 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/environments", s.handleEnvironments)
 	mux.HandleFunc("/api/v1/environments/", s.handleEnvironment)
+	// Liveness/readiness endpoint probed by the Helm chart.
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
 	return mux
 }
 

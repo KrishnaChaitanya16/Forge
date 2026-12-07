@@ -250,13 +250,19 @@ func (h *Handler) pollUntilActive(ctx context.Context, envName string) error {
 
 // ── Forward and banner injection ──────────────────────────────────────────────
 
+// appServiceHost is the in-cluster address of an environment's app Service. The
+// operator names that Service after the environment and exposes it on port 80, so
+// no port is needed. It must not be "forge-gateway.<ns>": that name is the
+// ExternalName alias the Ingress uses, which points back at the gateway itself and
+// turns every request into an infinite proxy loop.
+func appServiceHost(env *v1alpha1.Environment) string {
+	return fmt.Sprintf("%s.%s.svc.cluster.local", env.Name, env.Status.NamespaceName)
+}
+
 func (h *Handler) forward(w http.ResponseWriter, r *http.Request, env *v1alpha1.Environment) {
 	go h.recordActivity(env)
 
-	svcURL := &url.URL{
-		Scheme: "http",
-		Host:   fmt.Sprintf("forge-gateway.%s.svc.cluster.local:%d", env.Status.NamespaceName, env.Spec.Image.Port),
-	}
+	svcURL := &url.URL{Scheme: "http", Host: appServiceHost(env)}
 	proxy := httputil.NewSingleHostReverseProxy(svcURL)
 
 	stale := env.Status.Drift != nil && env.Status.Drift.Stale && env.Spec.Drift.Policy == "warn"
