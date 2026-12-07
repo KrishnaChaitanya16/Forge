@@ -28,6 +28,9 @@ func New(c client.Client) *Server {
 // Handler returns an http.Handler with all routes registered.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
 	mux.HandleFunc("/api/v1/environments", s.handleEnvironments)
 	mux.HandleFunc("/api/v1/environments/", s.handleEnvironment)
 	// Liveness/readiness endpoint probed by the Helm chart.
