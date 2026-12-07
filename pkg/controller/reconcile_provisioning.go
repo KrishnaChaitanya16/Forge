@@ -51,10 +51,14 @@ func (r *EnvironmentReconciler) reconcileProvisioning(ctx context.Context, env *
 			errors.New("provisioning timed out after 10 minutes"))
 	}
 
-	// 1. Capacity.
-	if err := r.CapacityWorker.Admit(ctx, env.Name, env.Spec.Lifecycle.Priority); err != nil {
-		return ctrl.Result{RequeueAfter: capacityRequeue},
-			r.setStatus(ctx, env, v1alpha1.StateProvisioning, waitingForCapacity)
+	// 1. Capacity. Asked once, before the namespace exists: after that the
+	// environment holds resources and is counted as active, so asking again would
+	// risk refusing one that is already mid-provisioning.
+	if env.Status.NamespaceName == "" {
+		if err := r.CapacityWorker.Admit(ctx, env.Name, env.Spec.Lifecycle.Priority); err != nil {
+			return ctrl.Result{RequeueAfter: capacityRequeue},
+				r.setStatus(ctx, env, v1alpha1.StateProvisioning, waitingForCapacity)
+		}
 	}
 
 	// 2. Namespace; persist its name immediately.

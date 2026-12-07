@@ -63,7 +63,7 @@ func (w *Worker) Run(ctx context.Context) {
 		case req := <-w.admitCh:
 			req.reply <- w.admitOne(ctx, req.envName, req.priority)
 		case q := <-w.queryCh:
-			active, err := w.countActive(ctx)
+			active, err := w.countActive(ctx, "")
 			q.reply <- err == nil && active < w.maxActive
 		case name := <-w.releaseCh:
 			_ = name // CRD state already changed; reconciler handles the rest
@@ -118,7 +118,9 @@ func (w *Worker) Release(envName string) {
 // ── internal helpers (all called from the Run goroutine only) ──────────────
 
 func (w *Worker) admitOne(ctx context.Context, envName, priority string) error {
-	active, err := w.countActive(ctx)
+	// The requester is excluded: it may already be PROVISIONING (it is re-admitted
+	// while waiting), and counting it against itself would cap capacity at N-1.
+	active, err := w.countActive(ctx, envName)
 	if err != nil {
 		return fmt.Errorf("count active environments: %w", err)
 	}
@@ -137,17 +139,28 @@ func (w *Worker) admitOne(ctx context.Context, envName, priority string) error {
 	return w.patchState(ctx, victim, v1alpha1.StateWarmHibernated, "evicted to make room for "+envName)
 }
 
-// countActive counts environments consuming a capacity slot.
-func (w *Worker) countActive(ctx context.Context) (int, error) {
+// countActive counts environments consuming a capacity slot, ignoring exclude.
+//
+// An environment still PROVISIONING only holds resources once its namespace
+// exists. One that is merely waiting for a slot has none, and counting it would
+// let two waiting environments block each other while a slot is actually free.
+func (w *Worker) countActive(ctx context.Context, exclude string) (int, error) {
 	var list v1alpha1.EnvironmentList
 	if err := w.client.List(ctx, &list); err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, env := range list.Items {
+		if env.Name == exclude {
+			continue
+		}
 		switch env.Status.LifecycleState {
-		case v1alpha1.StateActive, v1alpha1.StateProvisioning, v1alpha1.StateRestoring:
+		case v1alpha1.StateActive, v1alpha1.StateRestoring:
 			n++
+		case v1alpha1.StateProvisioning:
+			if env.Status.NamespaceName != "" {
+				n++
+			}
 		}
 	}
 	return n, nil

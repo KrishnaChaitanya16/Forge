@@ -257,6 +257,7 @@ func TestWorker_RestoringAndProvisioningCountAsActive(t *testing.T) {
 	// RESTORING and PROVISIONING both count toward the active cap.
 	env0 := makeEnv("e0", v1alpha1.StateRestoring, v1alpha1.PriorityNormal, 5)
 	env1 := makeEnv("e1", v1alpha1.StateProvisioning, v1alpha1.PriorityNormal, 5)
+	env1.Status.NamespaceName = "forge-e1" // holds resources, so it occupies a slot
 	c := fake.NewClientBuilder().WithScheme(scheme()).WithStatusSubresource(&v1alpha1.Environment{}).WithObjects(env0, env1).Build()
 	w := NewWorker(c, 2)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -269,6 +270,40 @@ func TestWorker_RestoringAndProvisioningCountAsActive(t *testing.T) {
 	}
 	if ok {
 		t.Error("RESTORING+PROVISIONING should count as active, expected no free slot")
+	}
+}
+
+func TestWorker_Admit_DoesNotCountTheRequesterAgainstItself(t *testing.T) {
+	// maxActive=2 with one other active environment: the requester (already
+	// PROVISIONING) must still be admitted. Counting it would cap capacity at N-1.
+	other := makeEnv("other", v1alpha1.StateActive, v1alpha1.PriorityNormal, 5)
+	self := makeEnv("self", v1alpha1.StateProvisioning, v1alpha1.PriorityNormal, 0)
+	self.Status.NamespaceName = "forge-self"
+	c := fake.NewClientBuilder().WithScheme(scheme()).WithStatusSubresource(&v1alpha1.Environment{}).WithObjects(other, self).Build()
+	w := NewWorker(c, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	if err := w.Admit(ctx, "self", v1alpha1.PriorityNormal); err != nil {
+		t.Fatalf("Admit refused with a free slot: %v", err)
+	}
+}
+
+func TestWorker_Admit_WaitingEnvironmentsDoNotBlockEachOther(t *testing.T) {
+	// One slot is free (1 of 2 used). Two environments are waiting for a slot and
+	// hold no resources yet; neither may count against the other.
+	active := makeEnv("active", v1alpha1.StateActive, v1alpha1.PriorityNormal, 5)
+	waitA := makeEnv("wait-a", v1alpha1.StateProvisioning, v1alpha1.PriorityNormal, 0)
+	waitB := makeEnv("wait-b", v1alpha1.StateProvisioning, v1alpha1.PriorityNormal, 0)
+	c := fake.NewClientBuilder().WithScheme(scheme()).WithStatusSubresource(&v1alpha1.Environment{}).WithObjects(active, waitA, waitB).Build()
+	w := NewWorker(c, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	if err := w.Admit(ctx, "wait-a", v1alpha1.PriorityNormal); err != nil {
+		t.Fatalf("wait-a refused although a slot is free: %v", err)
 	}
 }
 
