@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/KrishnaChaitanya16/Forge/pkg/api/v1alpha1"
+	"github.com/KrishnaChaitanya16/Forge/pkg/metrics"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -86,24 +87,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Drift block check — before state routing.
 	if env.Spec.Drift.Policy == "block" && env.Status.Drift != nil && env.Status.Drift.Stale {
 		h.serveRebaseRequired(w, env)
+		metrics.RecordGatewayRequest("409")
 		return
 	}
 
 	switch env.Status.LifecycleState {
 	case v1alpha1.StateActive:
 		h.forward(w, r, env)
+		metrics.RecordGatewayRequest("proxied")
 
 	case v1alpha1.StateProvisioning:
 		h.serveWakingPage(w, "Provisioning", envName)
+		metrics.RecordGatewayRequest("503")
 
 	case v1alpha1.StateRestoring:
 		h.waitForWake(ctx, w, r, env)
 
 	case v1alpha1.StateTerminating, v1alpha1.StateTerminated:
 		http.Error(w, "environment has been deleted", http.StatusGone)
+		metrics.RecordGatewayRequest("410")
 
 	case v1alpha1.StateProvisioningFailed:
 		http.Error(w, "provisioning failed: "+env.Status.Message, http.StatusServiceUnavailable)
+		metrics.RecordGatewayRequest("503")
 
 	case v1alpha1.StateWarmHibernated, v1alpha1.StateDeepHibernated, v1alpha1.StateRestorationFailed:
 		h.triggerOrWaitForWake(ctx, w, r, env)
@@ -111,6 +117,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		logger.Info("unhandled lifecycle state", "state", env.Status.LifecycleState)
 		http.Error(w, "environment not ready", http.StatusServiceUnavailable)
+		metrics.RecordGatewayRequest("503")
 	}
 }
 
@@ -131,22 +138,30 @@ func (h *Handler) triggerOrWaitForWake(ctx context.Context, w http.ResponseWrite
 		if err == ErrQueueFull {
 			w.Header().Set("Retry-After", "10")
 			http.Error(w, "restoration queue full, retry shortly", http.StatusTooManyRequests)
+			metrics.RecordGatewayRequest("429")
 			return
 		}
 		http.Error(w, "restoration unavailable", http.StatusServiceUnavailable)
+		metrics.RecordGatewayRequest("503")
 		return
 	}
 
 	// Use an independent context — not the request context. If this caller
 	// navigates away, the restore must continue for the other waiters.
 	restoreCtx, cancel := context.WithTimeout(context.Background(), restoreTimeout)
+	wakeStart := time.Now()
 	go func() {
 		defer cancel()
 		defer h.sem.Release()
+		defer func() { metrics.SetWakeQueueDepth(h.sem.PendingCount()) }()
 
 		restoreErr := h.callRestoreAPI(restoreCtx, env.Name, "reactive")
 		if restoreErr == nil {
 			restoreErr = h.pollUntilActive(restoreCtx, env.Name)
+		}
+		if restoreErr == nil {
+			metrics.RecordWakeDuration(time.Since(wakeStart))
+			metrics.RecordGatewayRequest("woken")
 		}
 		h.lock.release(env.Name, restoreErr)
 	}()
@@ -293,6 +308,7 @@ func (h *Handler) injectDriftBanner(resp *http.Response, env *v1alpha1.Environme
 	resp.ContentLength = int64(len(newBody))
 	resp.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
 	resp.Header.Del("Content-Encoding") // banner invalidates pre-compressed body
+	metrics.RecordDriftBannerInjection()
 	return nil
 }
 
@@ -314,7 +330,9 @@ func (h *Handler) recordActivity(env *v1alpha1.Environment) {
 	patch := client.MergeFrom(env.DeepCopy())
 	now := metav1.Now()
 	env.Status.LastActivityAt = &now
-	_ = h.writer.Status().Patch(ctx, env, patch)
+	if err := h.writer.Status().Patch(ctx, env, patch); err == nil {
+		metrics.RecordActivityPatch()
+	}
 }
 
 // ── Static pages ──────────────────────────────────────────────────────────────

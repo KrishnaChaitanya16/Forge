@@ -236,3 +236,52 @@ func TestWorker_Release_AllowsNextAdmit(t *testing.T) {
 		t.Error("expected free slot after Release")
 	}
 }
+
+func TestWorker_AdmitAtCapacity_EqualPriority_ReturnsError(t *testing.T) {
+	// Two normal envs fill capacity=2. A third normal cannot evict either.
+	env0 := makeEnv("e0", v1alpha1.StateActive, v1alpha1.PriorityNormal, 10)
+	env1 := makeEnv("e1", v1alpha1.StateActive, v1alpha1.PriorityNormal, 5)
+	c := fake.NewClientBuilder().WithScheme(scheme()).WithStatusSubresource(&v1alpha1.Environment{}).WithObjects(env0, env1).Build()
+	w := NewWorker(c, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	err := w.Admit(ctx, "e2", v1alpha1.PriorityNormal)
+	if err == nil {
+		t.Error("expected error admitting normal when all slots filled by equal-priority envs")
+	}
+}
+
+func TestWorker_RestoringAndProvisioningCountAsActive(t *testing.T) {
+	// RESTORING and PROVISIONING both count toward the active cap.
+	env0 := makeEnv("e0", v1alpha1.StateRestoring, v1alpha1.PriorityNormal, 5)
+	env1 := makeEnv("e1", v1alpha1.StateProvisioning, v1alpha1.PriorityNormal, 5)
+	c := fake.NewClientBuilder().WithScheme(scheme()).WithStatusSubresource(&v1alpha1.Environment{}).WithObjects(env0, env1).Build()
+	w := NewWorker(c, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	ok, err := w.HasFreeSlot(ctx)
+	if err != nil {
+		t.Fatalf("HasFreeSlot: %v", err)
+	}
+	if ok {
+		t.Error("RESTORING+PROVISIONING should count as active, expected no free slot")
+	}
+}
+
+func TestWorker_HighPriorityEvictsNormal(t *testing.T) {
+	// A high-priority admit should evict a normal-priority env when at capacity.
+	env0 := makeEnv("e0", v1alpha1.StateActive, v1alpha1.PriorityNormal, 10)
+	c := fake.NewClientBuilder().WithScheme(scheme()).WithStatusSubresource(&v1alpha1.Environment{}).WithObjects(env0).Build()
+	w := NewWorker(c, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	if err := w.Admit(ctx, "e1", v1alpha1.PriorityHigh); err != nil {
+		t.Errorf("high-priority admit should succeed via eviction: %v", err)
+	}
+}
