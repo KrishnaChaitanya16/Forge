@@ -124,10 +124,27 @@ func TestManager_Evaluate_TransitionsByIdleTimeAndPolicy(t *testing.T) {
 			e.Spec.Lifecycle.Priority = "pinned"
 			e.Status.ExpiresAt = ago(time.Minute)
 		}, v1alpha1.StateTerminating},
-		{"hibernated environments are not re-evaluated for idleness", func(e *v1alpha1.Environment) {
+		{"warm-hibernated past the deep threshold escalates to deep", func(e *v1alpha1.Environment) {
+			e.Status.LifecycleState = v1alpha1.StateWarmHibernated
+			e.Status.LastActivityAt = ago(3 * time.Hour)
+		}, v1alpha1.StateDeepHibernated},
+		{"warm-hibernated within the deep threshold stays warm", func(e *v1alpha1.Environment) {
+			e.Status.LifecycleState = v1alpha1.StateWarmHibernated
+			e.Status.LastActivityAt = ago(30 * time.Minute)
+		}, v1alpha1.StateWarmHibernated},
+		{"pinned warm-hibernated environment is never deepened", func(e *v1alpha1.Environment) {
+			e.Spec.Lifecycle.Priority = "pinned"
 			e.Status.LifecycleState = v1alpha1.StateWarmHibernated
 			e.Status.LastActivityAt = ago(10 * time.Hour)
 		}, v1alpha1.StateWarmHibernated},
+		{"deep-hibernated stays deep", func(e *v1alpha1.Environment) {
+			e.Status.LifecycleState = v1alpha1.StateDeepHibernated
+			e.Status.LastActivityAt = ago(10 * time.Hour)
+		}, v1alpha1.StateDeepHibernated},
+		{"restoring environments are not evaluated for idleness", func(e *v1alpha1.Environment) {
+			e.Status.LifecycleState = v1alpha1.StateRestoring
+			e.Status.LastActivityAt = ago(10 * time.Hour)
+		}, v1alpha1.StateRestoring},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
