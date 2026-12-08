@@ -34,9 +34,9 @@ kibana:
   resources:
     requests:
       cpu: 100m
-      memory: 256Mi
-    limits:
-      cpu: 300m
       memory: 512Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
   serviceType: NodePort
   nodePort: 30601
