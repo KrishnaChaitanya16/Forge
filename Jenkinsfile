@@ -7,6 +7,7 @@ pipeline {
         LOCAL_REGISTRY  = 'localhost:5000'
         VAULT_ADDR      = "${env.VAULT_ADDR ?: 'http://localhost:8200'}"
         VAULT_TOKEN     = credentials('vault-token')
+        PATH            = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     }
 
     triggers {
