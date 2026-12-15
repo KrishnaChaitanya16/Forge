@@ -8,6 +8,7 @@
 \usepackage{listings}
 \usepackage{xcolor}
 \usepackage{booktabs}
+\usepackage{array}
 \usepackage{fancyhdr}
 \usepackage{amsmath}
 \usepackage{amssymb}
@@ -574,34 +575,68 @@ gateway inspects this flag on every request:
 % ─────────────────────────────────────────────────────────────────────────────
 \section{Benchmark Results}
 
-Benchmarks were executed on a local Minikube cluster (1 node, 4 vCPU,
-4 GB RAM, macOS host) using \texttt{hack/benchmark.sh}. All environment
-state transitions in benchmarks that required \texttt{ACTIVE} state were
-performed via \texttt{kubectl patch --subresource=status}, following the
-same pattern used by \texttt{controller-runtime}'s \texttt{envtest} --- this
-bypasses pod scheduling latency and isolates the system under test.
+\textbf{Setup.} Single-node Minikube (Docker driver) on a Linux laptop
+(12 CPUs, 15\,GiB), Forge built from \texttt{main}. Each environment runs
+the sample app with the default request of 200m CPU / 256\,Mi, and
+$N = 10 =$ \texttt{maxActive}. All traffic goes through the NGINX Ingress
+and the gateway, as a reviewer's browser would. Hibernation is started by
+patching the status, which skips only the idle timer: the operator still
+does the real scale-down, delete and restore. Restorations are counted
+from the gateway's Prometheus counters. The suite is
+\texttt{hack/benchmark.sh}, and every number below comes from one run.
 
 \begin{center}
-\begin{tabular}{lll}
+\small
+\renewcommand{\arraystretch}{1.3}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.27\textwidth}
+                >{\raggedright\arraybackslash}p{0.33\textwidth}
+                >{\raggedright\arraybackslash}p{0.30\textwidth}}
 \toprule
-\textbf{Benchmark} & \textbf{Result} & \textbf{What it proves} \\
+\textbf{Benchmark} & \textbf{Result} & \textbf{What it shows} \\
 \midrule
-Environment create throughput  & 10--13 envs/sec      & CRD admission and operator pickup \\
-API list throughput (20 conc.) & 80--230 req/sec      & Informer cache, no etcd polling \\
-Capacity hard cap              & 10/10 ACTIVE; 11th   & Capacity admitter enforcement \\
-                               & stuck at PROVISIONING & \\
-N-to-1 request coalescing      & 1 restoration /      & Wake lock deduplication \\
-                               & 20 concurrent reqs   & \\
-429 backpressure               & 4/20 requests        & RestoreSemaphore overflow \\
-                               & returned 429         & \\
+Provisioning, 10 created at once & ACTIVE in 6.3\,s (p50), 6.4\,s (max); 10/10 serve HTTP 200 & End-to-end create path \\
+Request to an ACTIVE env & 1.4\,ms p50, 1.9\,ms p95; 1{,}111 req/s at 20 concurrent & Gateway adds little overhead \\
+Capacity at 10/10 & 11th (normal) waits in \texttt{PROVISIONING}; a high-priority env evicts one normal env and is ACTIVE in 5.5\,s & Hard cap holds; priority eviction \\
+50 concurrent requests, one hibernated env & 1 restoration; 50/50 HTTP 200 & Wake lock coalescing (N$\to$1) \\
+20 requests, 10 hibernated envs & 8 restorations; 16$\times$200, 4$\times$429 & Semaphore limit (3 running + 5 queued) \\
+Wake, warm (15 samples) & 4.0\,s p50, 6.1\,s p95 & Reactive restore \\
+Wake, deep (15 samples) & 4.1\,s p50, 6.1\,s p95 & Reactive restore \\
+Wake, deep, after a \texttt{review\_requested} webhook & 4.0\,ms p50 (5 samples) & Predictive wake hides the restore \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-The N-to-1 coalescing result is the most significant: 20 goroutines
-simultaneously requesting a hibernated environment triggered exactly one
-restore API call, confirming the wake lock operates correctly under
-concurrent load.
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{lccc}
+\toprule
+\textbf{10 environments} & \textbf{Pods} & \textbf{Reserved CPU / memory} & \textbf{Deploy/RS/Pod objects} \\
+\midrule
+\texttt{ACTIVE}           & 10 & 2000m / 2560\,Mi & 31 \\
+\texttt{WARM\_HIBERNATED} & 0  & 0 / 0            & 21 \\
+\texttt{DEEP\_HIBERNATED} & 0  & 0 / 0            & 0  \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Findings.}
+\begin{itemize}
+  \item Both tiers free all reserved capacity (2 CPU and 2.5\,GiB for ten
+        environments). Deep hibernation also removes every workload object.
+        The idle sample app itself uses only about 11m CPU, so the saving is
+        in schedulable capacity, which is what limits how many previews a
+        cluster can hold.
+  \item The operator restores an environment in about 2.4\,s (p50). The
+        rest of the 4\,s the user sees comes from the gateway polling the
+        status every 2\,s. Watching the status instead of polling would cut
+        this.
+  \item Warm and deep wake times are the same here because the image is
+        cached on the node and the sample app starts quickly. A larger app
+        would widen the gap.
+  \item A predictive wake removes the wait completely: when the reviewer
+        opens the link, the environment is already \texttt{ACTIVE}.
+\end{itemize}
 
 % ─────────────────────────────────────────────────────────────────────────────
 \section{Advanced Features}

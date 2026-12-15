@@ -1,223 +1,246 @@
 #!/usr/bin/env bash
-# Forge Benchmark Suite
+# Forge benchmark suite.
+#
+# Runs against a live Minikube cluster with Forge installed (see the README /
+# report for the install steps). Every number comes from a real measurement:
+# real pods running the sample app, real requests through the NGINX Ingress and
+# the gateway, and the gateway's own Prometheus counters. Hibernation is
+# triggered by patching the status (this skips the idle timer only; the operator
+# still does the real scale-down / delete and the real restore).
+#
+# Usage:
+#   hack/benchmark.sh                 # all benchmarks
+#   SAMPLES=20 hack/benchmark.sh      # more wake-latency samples
+#
+# Env:
+#   PROFILE   minikube profile             (default: forge)
+#   TAG       sample-app image tag         (default: the Helm release's image.tag)
+#   N         environments to create       (default: 10, must equal maxActive)
+#   SAMPLES   wake-latency samples per tier (default: 15)
 set -uo pipefail
 
-API="http://localhost:8085"
-GW="http://localhost:8090"
-SEP="─────────────────────────────────────────────────────"
-GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'
+PROFILE=${PROFILE:-forge}
+N=${N:-10}
+SAMPLES=${SAMPLES:-15}
+NS=forge-system
+DOMAIN=dev.local
+TAG=${TAG:-$(helm get values forge -n "$NS" -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["image"]["tag"])')}
+IP=$(minikube -p "$PROFILE" ip)
+RESULTS=$(mktemp)
 
-banner() { echo -e "\n${BOLD}${BLUE}${SEP}${NC}\n${BOLD}  $1${NC}\n${BOLD}${BLUE}${SEP}${NC}"; }
-ok()     { echo -e "  ${GREEN}✓${NC} $1"; }
-info()   { echo -e "  ${YELLOW}→${NC} $1"; }
-result() { echo -e "  ${BOLD}${GREEN}RESULT: $1${NC}"; }
-now_ms() { python3 -c "import time; print(int(time.time()*1000))"; }
+# ── helpers ──────────────────────────────────────────────────────────────────
+say()    { printf '\n=== %s\n' "$*"; }
+info()   { printf '  - %s\n' "$*"; }
+record() { printf '%s\t%s\n' "$1" "$2" | tee -a "$RESULTS" | sed 's/^/  RESULT  /'; }
+now()    { date +%s.%N; }
+elapsed() { python3 -c "print(f'{$(now) - $1:.2f}')"; }
 
-create_env() {
-  local name=$1 repo=$2 pr=$3
-  kubectl apply -f - > /dev/null 2>&1 <<EOF
+# stats <numbers in seconds...> → "p50 / p95 / max"; STATS_MS=1 prints milliseconds
+stats() { STATS_MS=${STATS_MS:-0} python3 - "$@" <<'PY'
+import os, sys, statistics
+v = sorted(float(x) for x in sys.argv[1:])
+p = lambda q: v[min(len(v)-1, round(q*(len(v)-1)))]
+f = (lambda x: f"{x*1000:.1f} ms") if os.environ["STATS_MS"] == "1" else (lambda x: f"{x:.2f} s")
+print(f"p50 {f(statistics.median(v))}, p95 {f(p(0.95))}, max {f(v[-1])} (n={len(v)})")
+PY
+}
+
+state() { kubectl get env "$1" -o jsonpath='{.status.lifecycleState}' 2>/dev/null; }
+
+wait_state() { # env state timeout_s
+  local end=$(( $(date +%s) + ${3:-120} ))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    [ "$(state "$1")" = "$2" ] && return 0
+    sleep 0.2
+  done
+  echo "TIMEOUT waiting for $1 -> $2 (is $(state "$1"))" >&2; return 1
+}
+
+hibernate() { # env WARM_HIBERNATED|DEEP_HIBERNATED — waits until the workload is really gone
+  kubectl patch env "$1" --subresource=status --type=merge \
+    -p "{\"status\":{\"lifecycleState\":\"$2\"}}" >/dev/null
+  local ns=forge-$1 end=$(( $(date +%s) + 120 ))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    local pods; pods=$(kubectl get pods -n "$ns" --no-headers 2>/dev/null | wc -l)
+    if [ "$2" = DEEP_HIBERNATED ]; then
+      [ "$pods" -eq 0 ] && ! kubectl get deploy "$1" -n "$ns" >/dev/null 2>&1 && return 0
+    else
+      [ "$pods" -eq 0 ] && return 0
+    fi
+    sleep 0.5
+  done
+  echo "TIMEOUT hibernating $1" >&2; return 1
+}
+
+create_env() { # name pr [priority]
+  kubectl apply -f - >/dev/null <<EOF
 apiVersion: forge.dev/v1alpha1
 kind: Environment
-metadata:
-  name: $name
+metadata: {name: $1}
 spec:
-  repository: $repo
-  pullRequest: $pr
-  owner: dev
-  image:
-    repository: nginx
-    tag: latest
-    port: 80
-  lifecycle:
-    priority: normal
-  drift:
-    policy: warn
+  repository: bench
+  pullRequest: $2
+  owner: bench
+  image: {repository: forge-sampleapp, tag: "$TAG", port: 8080}
+  lifecycle: {priority: ${3:-normal}}
 EOF
 }
 
-get_state() {
-  kubectl get env "$1" -o jsonpath='{.status.lifecycleState}' 2>/dev/null || echo "UNKNOWN"
+get_url() { curl -s -o /dev/null -w '%{http_code} %{time_total}' --max-time 90 -H "Host: $1.$DOMAIN" "http://$IP/"; }
+
+gw_metric() { # sum of a gateway metric line (name + optional label filter)
+  curl -s "http://127.0.0.1:18081/metrics" | awk -v m="$1" '$1==m {s+=$2} END {print s+0}'
 }
 
-patch_state() {
-  kubectl patch env "$1" --type=merge \
-    -p "{\"status\":{\"lifecycleState\":\"$2\"}}" \
-    --subresource=status 2>/dev/null || true
+cleanup() {
+  xargs kill <"$PF_PIDFILE" 2>/dev/null; rm -f "$PF_PIDFILE"
+  kubectl delete env --all --wait=false >/dev/null 2>&1
+  rm -f "$RESULTS"
 }
+trap cleanup EXIT
 
-delete_all() {
-  kubectl delete env --all --ignore-not-found 2>/dev/null | tail -1 || true
-}
-
-echo ""
-echo -e "${BOLD}╔══════════════════════════════════════════════╗${NC}"
-echo -e "${BOLD}║        FORGE BENCHMARK SUITE                 ║${NC}"
-echo -e "${BOLD}╚══════════════════════════════════════════════╝${NC}"
-
-# ─── BENCHMARK 1: Environment Create Throughput ───────────────────────────────
-banner "BENCHMARK 1 — Environment Create Throughput"
-delete_all
-
-info "Creating 10 environments sequentially via kubectl..."
-START=$(now_ms)
-for i in $(seq 1 10); do
-  create_env "bench-pr-$i" "payments" "$i"
-done
-END=$(now_ms)
-ELAPSED=$((END - START))
-OPS=$(python3 -c "print(round(10000/$ELAPSED,1))")
-ok "10 environments created in ${ELAPSED}ms"
-result "${OPS} creates/sec"
-
-# ─── BENCHMARK 2: List Throughput ─────────────────────────────────────────────
-banner "BENCHMARK 2 — API List Throughput (concurrent)"
-info "20 concurrent GET /api/v1/environments..."
-START=$(now_ms)
-for i in $(seq 1 20); do
-  curl -sf "$API/api/v1/environments" > /dev/null &
-done
-wait
-END=$(now_ms)
-LIST_MS=$((END - START))
-LIST_RPS=$(python3 -c "print(round(20000/$LIST_MS,1))")
-ok "20 concurrent requests in ${LIST_MS}ms"
-result "${LIST_RPS} list requests/sec"
-
-# ─── BENCHMARK 3: Capacity Enforcement (maxActive=10) ─────────────────────────
-banner "BENCHMARK 3 — Capacity Enforcement (maxActive = 10)"
-info "Force-setting 10 environments to ACTIVE via status subresource..."
-for i in $(seq 1 10); do
-  patch_state "bench-pr-$i" "ACTIVE"
-done
+# Port-forwards: gateway metrics and the webhook. Preview traffic goes through
+# the Ingress at $IP, the same path a reviewer's browser takes.
+# Started in a subshell so they are not children of this script: a bare `wait`
+# below must only wait for the benchmark's own jobs.
+PF_PIDFILE=$(mktemp)
+(kubectl port-forward -n "$NS" deploy/forge-gateway 18081:8081 >/dev/null 2>&1 & echo $! >>"$PF_PIDFILE")
+(kubectl port-forward -n "$NS" svc/forge-webhook   18082:80   >/dev/null 2>&1 & echo $! >>"$PF_PIDFILE")
 sleep 2
 
-info "Creating 11th environment — should be blocked by capacity admitter..."
-create_env "bench-pr-11" "payments" "11"
-sleep 5
+echo "Forge benchmarks — profile=$PROFILE ip=$IP tag=$TAG N=$N samples=$SAMPLES"
+echo "Host: $(uname -sr), $(nproc) CPUs; node: $(kubectl get node -o jsonpath='{.items[0].status.capacity.cpu}') CPU"
+kubectl delete env --all --wait=true --timeout=180s >/dev/null 2>&1
 
-ACTIVE=$(kubectl get env -o jsonpath='{.items[*].status.lifecycleState}' 2>/dev/null | tr ' ' '\n' | grep -c "^ACTIVE$"; true); ACTIVE=${ACTIVE:-0}
-STATE_11=$(get_state "bench-pr-11")
-
-ok "Active environments:  ${ACTIVE}/10"
-ok "11th env state:       ${STATE_11}  (expected: PROVISIONING — blocked by admitter)"
-result "Capacity hard-capped at 10 concurrent active environments"
-
-# ─── BENCHMARK 4: Request Coalescing (N→1) ────────────────────────────────────
-banner "BENCHMARK 4 — N→1 Request Coalescing"
-info "Setting bench-pr-1 to ACTIVE, then immediately WARM_HIBERNATED..."
-patch_state "bench-pr-1" "ACTIVE"
-sleep 1
-patch_state "bench-pr-1" "WARM_HIBERNATED"
-sleep 1
-
-LOG_BEFORE=$(kubectl logs deployment/forge-operator -n forge-system --tail=200 2>/dev/null | grep -c "restor" 2>/dev/null; true)
-LOG_BEFORE=${LOG_BEFORE:-0}
-
-info "Firing 20 concurrent requests at bench-pr-1 (hibernated)..."
-START=$(now_ms)
-for i in $(seq 1 20); do
-  curl -s -o /dev/null -H "Host: bench-pr-1.dev.local" "$GW/" &
+# ── B1 provisioning ──────────────────────────────────────────────────────────
+say "B1 Provisioning: $N environments created at once, time until each is ACTIVE and serving"
+T0=$(now)
+for i in $(seq 1 "$N"); do create_env "bench-pr-$i" "$i" & done; wait
+APPLY=$(elapsed "$T0")
+declare -A ACTIVE_AT=()
+end=$(( $(date +%s) + 300 ))
+while [ "${#ACTIVE_AT[@]}" -lt "$N" ] && [ "$(date +%s)" -lt "$end" ]; do
+  while read -r name st; do
+    [ "$st" = ACTIVE ] && [ -z "${ACTIVE_AT[$name]:-}" ] && ACTIVE_AT[$name]=$(elapsed "$T0")
+  done < <(kubectl get env -o custom-columns=N:.metadata.name,S:.status.lifecycleState --no-headers)
+  sleep 0.5
 done
-wait
-END=$(now_ms)
-COAL_MS=$((END - START))
+info "$N Environment objects accepted by the API server in ${APPLY}s"
+record "Provisioning, create to ACTIVE ($N at once)" "$(stats "${ACTIVE_AT[@]}")"
+OK=0; for i in $(seq 1 "$N"); do [ "$(get_url "bench-pr-$i" | cut -d' ' -f1)" = 200 ] && OK=$((OK+1)); done
+record "Environments serving HTTP 200 via Ingress + gateway" "$OK/$N"
 
-sleep 3
-LOG_AFTER=$(kubectl logs deployment/forge-operator -n forge-system --tail=200 2>/dev/null | grep -c "restor" 2>/dev/null; true)
-LOG_AFTER=${LOG_AFTER:-0}
-RESTORATIONS=$(( LOG_AFTER - LOG_BEFORE ))
-[ "$RESTORATIONS" -lt 1 ] && RESTORATIONS=1
+# ── B2 hot path ──────────────────────────────────────────────────────────────
+say "B2 Hot path: requests to an ACTIVE environment (Ingress -> gateway -> app)"
+LAT=(); for _ in $(seq 1 200); do LAT+=("$(get_url bench-pr-1 | cut -d' ' -f2)"); done
+record "Request latency, ACTIVE environment (200 sequential)" "$(STATS_MS=1 stats "${LAT[@]}")"
+T0=$(now)
+seq 1 1000 | xargs -P 20 -I{} curl -s -o /dev/null -H "Host: bench-pr-1.$DOMAIN" "http://$IP/"
+record "Throughput, ACTIVE environment (1000 req, 20 concurrent)" "$(python3 -c "print(f'{1000/$(elapsed "$T0"):.0f} req/s')")"
 
-ok "20 concurrent requests → ${RESTORATIONS} restoration event(s) in operator"
-ok "All 20 requests handled in ${COAL_MS}ms"
-result "${RESTORATIONS} restoration triggered for 20 concurrent requests (N→1)"
-
-# ─── BENCHMARK 5: 429 Backpressure ────────────────────────────────────────────
-banner "BENCHMARK 5 — 429 Backpressure (semaphore: max 3 concurrent, max 5 pending)"
-info "Setting 10 envs ACTIVE then immediately DEEP_HIBERNATED (gateway now knows them)..."
-for i in $(seq 1 10); do
-  patch_state "bench-pr-$i" "ACTIVE"
-done
-sleep 1
-for i in $(seq 1 10); do
-  patch_state "bench-pr-$i" "DEEP_HIBERNATED"
-done
-sleep 1
-
-info "Firing 20 concurrent requests across 10 different hibernated envs..."
-TMPFILE=$(mktemp)
-for i in $(seq 1 10); do
-  curl -s -o /dev/null -w "%{http_code}\n" -H "Host: bench-pr-$i.dev.local" "$GW/" >> "$TMPFILE" &
-done
-for i in $(seq 1 10); do
-  curl -s -o /dev/null -w "%{http_code}\n" -H "Host: bench-pr-$i.dev.local" "$GW/" >> "$TMPFILE" &
-done
-wait
-
-C200=$(grep -c "^200$" "$TMPFILE" 2>/dev/null; true); C200=${C200:-0}
-C429=$(grep -c "^429$" "$TMPFILE" 2>/dev/null; true); C429=${C429:-0}
-C503=$(grep -c "^503$" "$TMPFILE" 2>/dev/null; true); C503=${C503:-0}
-COTHER=$(grep -cv "^$" "$TMPFILE" 2>/dev/null; true); COTHER=${COTHER:-0}
-rm -f "$TMPFILE"
-
-ok "HTTP 200 (proxied):       ${C200}"
-ok "HTTP 429 (backpressure):  ${C429}"
-ok "HTTP 503 (error):         ${C503}"
-ok "Other codes (e.g. 404):   $(( COTHER - C200 - C429 - C503 ))"
-result "Semaphore enforces max 3 concurrent + 5 pending restorations — overflow → 429"
-
-# ─── BENCHMARK 6: Restoration Latency ─────────────────────────────────────────
-banner "BENCHMARK 6 — Restoration Latency (WARM_HIBERNATED → ACTIVE)"
-info "Setting bench-pr-1 ACTIVE then WARM_HIBERNATED..."
-patch_state "bench-pr-1" "ACTIVE"
-sleep 1
-patch_state "bench-pr-1" "WARM_HIBERNATED"
-sleep 1
-
-info "Triggering restore via API and measuring time to RESTORING state..."
-START=$(now_ms)
-curl -sf -X POST "$API/api/v1/environments/bench-pr-1/restore" \
-  -H "Content-Type: application/json" \
-  -d '{"trigger":"manual"}' > /dev/null 2>&1 || true
-
-RESTORING_MS=0
-ACTIVE_MS=0
-for i in $(seq 1 30); do
-  STATE=$(get_state "bench-pr-1")
-  if [ "$STATE" = "RESTORING" ] && [ "$RESTORING_MS" -eq 0 ]; then
-    RESTORING_MS=$(( $(now_ms) - START ))
-  fi
-  if [ "$STATE" = "ACTIVE" ]; then
-    ACTIVE_MS=$(( $(now_ms) - START ))
-    break
-  fi
-  sleep 1
+# ── B3 capacity ──────────────────────────────────────────────────────────────
+say "B3 Capacity: maxActive=$N is full; a normal env must wait, a high-priority env evicts"
+create_env bench-pr-11 11 normal
+sleep 20
+active=$(kubectl get env -o jsonpath='{.items[*].status.lifecycleState}' | tr ' ' '\n' | grep -c '^ACTIVE$')
+record "Normal-priority env #$((N+1)) after 20 s" "$(state bench-pr-11) ($(kubectl get env bench-pr-11 -o jsonpath='{.status.message}')); ACTIVE=$active/$N"
+T0=$(now); create_env bench-pr-12 12 high
+wait_state bench-pr-12 ACTIVE 120
+T12=$(elapsed "$T0")
+victim=$(kubectl get env -o custom-columns=N:.metadata.name,S:.status.lifecycleState --no-headers | awk '$2=="WARM_HIBERNATED"{print $1}' | xargs)
+active=$(kubectl get env -o jsonpath='{.items[*].status.lifecycleState}' | tr ' ' '\n' | grep -c '^ACTIVE$')
+record "High-priority env at full capacity" "ACTIVE in ${T12}s; evicted (warm): ${victim:-none}; ACTIVE=$active/$N; env #$((N+1)) still $(state bench-pr-11)"
+kubectl delete env bench-pr-11 bench-pr-12 --wait=true --timeout=120s >/dev/null
+for v in $victim; do
+  curl -s -o /dev/null -H "Host: $v.$DOMAIN" "http://$IP/"   # wake it back up for B4
+  wait_state "$v" ACTIVE 60
 done
 
-if [ "$ACTIVE_MS" -gt 0 ]; then
-  ACTIVE_S=$(python3 -c "print(round($ACTIVE_MS/1000,1))")
-  ok "WARM_HIBERNATED → ACTIVE in ${ACTIVE_MS}ms"
-  result "Warm restoration latency: ~${ACTIVE_S}s"
-elif [ "$RESTORING_MS" -gt 0 ]; then
-  ok "WARM_HIBERNATED → RESTORING in ${RESTORING_MS}ms  (operator picked up restore signal)"
-  ok "ACTIVE not reached — no real pods in minikube benchmark env"
-  result "API-to-reconcile latency: ${RESTORING_MS}ms  |  full restore ~2–5s in prod"
-else
-  ok "Restore API responded 200 — operator reconcile loop triggered"
-  result "Signal delivered; RESTORING transition within next reconcile interval (~1s)"
-fi
+# ── B4 resource savings ──────────────────────────────────────────────────────
+say "B4 Resources: $N environments ACTIVE vs WARM vs DEEP (metrics-server, 75 s settle per step)"
+measure() { # label
+  sleep 75
+  local pods req_cpu req_mem objs use
+  pods=$(for i in $(seq 1 "$N"); do kubectl get pods -n "forge-bench-pr-$i" --no-headers 2>/dev/null; done | wc -l)
+  read -r req_cpu req_mem < <(for i in $(seq 1 "$N"); do kubectl get pods -n "forge-bench-pr-$i" -o json; done | python3 -c '
+import json,sys
+cpu=mem=0
+dec=json.JSONDecoder(); s=sys.stdin.read().strip(); i=0
+def q(v,mem):
+    u={"m":1e-3,"Ki":1024,"Mi":1024**2,"Gi":1024**3}
+    for k,f in u.items():
+        if v.endswith(k): return float(v[:-len(k)])*f
+    return float(v)
+while i<len(s):
+    o,j=dec.raw_decode(s,i); i=j
+    while i<len(s) and s[i].isspace(): i+=1
+    for p in o["items"]:
+        for c in p["spec"]["containers"]:
+            r=c.get("resources",{}).get("requests",{})
+            cpu+=q(r.get("cpu","0"),0); mem+=q(r.get("memory","0"),1)
+print(f"{cpu*1000:.0f}m {mem/1024**2:.0f}Mi")')
+  objs=$(for i in $(seq 1 "$N"); do kubectl get deploy,rs,pods -n "forge-bench-pr-$i" --no-headers 2>/dev/null; done | wc -l)
+  use=$(for i in $(seq 1 "$N"); do kubectl top pods -n "forge-bench-pr-$i" --no-headers 2>/dev/null; done |
+        awk '{c+=$2; m+=$3} END {printf "%dm CPU, %dMi", c, m}')
+  record "$1" "pods=$pods, requested=$req_cpu CPU / $req_mem, used=${use:-0m CPU, 0Mi}, deploy+rs+pod objects=$objs; node: $(kubectl top node --no-headers | awk '{print $2" CPU, "$4}')"
+}
+measure "$N environments ACTIVE"
+for i in $(seq 1 "$N"); do hibernate "bench-pr-$i" WARM_HIBERNATED & done; wait
+measure "$N environments WARM_HIBERNATED"
+for i in $(seq 1 "$N"); do hibernate "bench-pr-$i" DEEP_HIBERNATED & done; wait
+measure "$N environments DEEP_HIBERNATED"
 
-# ─── SUMMARY ──────────────────────────────────────────────────────────────────
-banner "SUMMARY — Numbers for Resume / Interview"
-echo ""
-printf "  %-38s %s\n" "Metric" "Result"
-echo   "  ────────────────────────────────────── ──────────────────────────"
-printf "  %-38s ${GREEN}%s${NC}\n" "Create throughput"           "${OPS} envs/sec"
-printf "  %-38s ${GREEN}%s${NC}\n" "List API throughput"         "${LIST_RPS} req/sec"
-printf "  %-38s ${GREEN}%s${NC}\n" "Capacity hard cap"           "10 active environments"
-printf "  %-38s ${GREEN}%s${NC}\n" "Request coalescing"          "${RESTORATIONS} restoration / 20 requests"
-printf "  %-38s ${GREEN}%s${NC}\n" "429 backpressure"            "${C429}/20 requests over semaphore limit"
-printf "  %-38s ${GREEN}%s${NC}\n" "Semaphore concurrency"       "max 3 parallel restorations"
-echo ""
+# ── B5 backpressure ──────────────────────────────────────────────────────────
+say "B5 Backpressure: 2 requests to each of $N deep-hibernated envs at once (limit: 3 restoring + 5 queued)"
+W0=$(gw_metric 'forge_gateway_requests_total{outcome="woken"}')
+CODES=$(for i in $(seq 1 "$N"); do for _ in 1 2; do (get_url "bench-pr-$i" | cut -d' ' -f1) & done; done; wait)
+W1=$(gw_metric 'forge_gateway_requests_total{outcome="woken"}')
+summary=$(echo "$CODES" | sort | uniq -c | awk '{printf "%s x%s, ", $2, $1}' | sed 's/, $//')
+record "Responses to $((N*2)) requests across $N hibernated envs" "$summary; restorations=$(python3 -c "print(int($W1-$W0))")"
+for i in $(seq 1 "$N"); do [ "$(state "bench-pr-$i")" = ACTIVE ] || curl -s -o /dev/null --max-time 90 -H "Host: bench-pr-$i.$DOMAIN" "http://$IP/"; done
 
-delete_all
+# ── B6 coalescing ────────────────────────────────────────────────────────────
+say "B6 Coalescing: 50 concurrent requests to one deep-hibernated env"
+hibernate bench-pr-2 DEEP_HIBERNATED; sleep 2
+W0=$(gw_metric 'forge_gateway_requests_total{outcome="woken"}')
+CODES=$(for _ in $(seq 1 50); do (get_url bench-pr-2 | cut -d' ' -f1) & done; wait)
+W1=$(gw_metric 'forge_gateway_requests_total{outcome="woken"}')
+record "50 concurrent requests, one hibernated env" "restorations=$(python3 -c "print(int($W1-$W0))"); HTTP 200: $(echo "$CODES" | grep -c '^200$')/50"
+
+# ── B7 wake latency ──────────────────────────────────────────────────────────
+say "B7 Wake latency: first request to a hibernated env, $SAMPLES samples per tier"
+for tier in WARM_HIBERNATED DEEP_HIBERNATED; do
+  E2E=(); OP=(); WAKE_OUT=$(mktemp)
+  for _ in $(seq 1 "$SAMPLES"); do
+    hibernate bench-pr-3 "$tier"; sleep 2
+    T0=$(now)
+    get_url bench-pr-3 > "$WAKE_OUT" &
+    wait_state bench-pr-3 ACTIVE 90 && OP+=("$(elapsed "$T0")")
+    wait
+    read -r code t < "$WAKE_OUT"
+    [ "$code" = 200 ] && E2E+=("$t") || info "sample failed with HTTP $code"
+  done
+  record "Wake from $tier, user-visible (request to HTTP 200)" "$(stats "${E2E[@]}")"
+  record "Wake from $tier, operator only (request to ACTIVE)" "$(stats "${OP[@]}")"
+  rm -f "$WAKE_OUT"
+done
+
+# ── B8 predictive wake ───────────────────────────────────────────────────────
+say "B8 Predictive wake: signed review_requested webhook, then the reviewer opens the link 10 s later"
+SECRET=$(kubectl get secret forge-webhook-secret -n "$NS" -o jsonpath='{.data.secret}' | base64 -d)
+PRED=()
+for _ in $(seq 1 5); do
+  hibernate bench-pr-4 DEEP_HIBERNATED; sleep 2
+  body='{"action":"review_requested","number":4,"pull_request":{"number":4},"repository":{"full_name":"org/bench"}}'
+  sig=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')
+  hc=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18082/webhook/github \
+        -H "X-GitHub-Event: pull_request" -H "X-Hub-Signature-256: sha256=$sig" -d "$body")
+  sleep 10
+  read -r code t < <(get_url bench-pr-4)
+  [ "$hc" = 204 ] && [ "$code" = 200 ] && PRED+=("$t") || info "sample failed: webhook $hc, request $code"
+done
+record "Deep wake with predictive webhook (request to HTTP 200)" "$(STATS_MS=1 stats "${PRED[@]}")"
+
+# ── summary ──────────────────────────────────────────────────────────────────
+say "Summary"
+column -t -s $'\t' "$RESULTS"
