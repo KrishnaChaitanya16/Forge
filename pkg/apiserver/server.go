@@ -217,19 +217,49 @@ type envSummary struct {
 	Priority   string                  `json:"priority,omitempty"`
 	Namespace  string                  `json:"namespace,omitempty"`
 	CreatedAt  *metav1.Time            `json:"createdAt,omitempty"`
+
+	// Fields below let a dashboard render an environment without a second call.
+	Image          *envImage    `json:"image,omitempty"`
+	PreviewURL     string       `json:"previewURL,omitempty"`
+	LastActivityAt *metav1.Time `json:"lastActivityAt,omitempty"`
+	ExpiresAt      *metav1.Time `json:"expiresAt,omitempty"`
+	Message        string       `json:"message,omitempty"`
+	Drift          *envDrift    `json:"drift,omitempty"`
+}
+
+type envImage struct {
+	Repository string `json:"repository"`
+	Tag        string `json:"tag"`
+}
+
+type envDrift struct {
+	Stale         bool   `json:"stale"`
+	CommitsBehind int    `json:"commitsBehind"`
+	Policy        string `json:"policy,omitempty"`
 }
 
 func envResponse(e *v1alpha1.Environment) envSummary {
-	return envSummary{
-		Name:       e.Name,
-		State:      e.Status.LifecycleState,
-		Repository: e.Spec.Repository,
-		PR:         e.Spec.PullRequest,
-		Owner:      e.Spec.Owner,
-		Priority:   e.Spec.Lifecycle.Priority,
-		Namespace:  e.Status.NamespaceName,
-		CreatedAt:  &e.CreationTimestamp,
+	out := envSummary{
+		Name:           e.Name,
+		State:          e.Status.LifecycleState,
+		Repository:     e.Spec.Repository,
+		PR:             e.Spec.PullRequest,
+		Owner:          e.Spec.Owner,
+		Priority:       e.Spec.Lifecycle.Priority,
+		Namespace:      e.Status.NamespaceName,
+		CreatedAt:      &e.CreationTimestamp,
+		PreviewURL:     e.Status.PreviewURL,
+		LastActivityAt: e.Status.LastActivityAt,
+		ExpiresAt:      e.Status.ExpiresAt,
+		Message:        e.Status.Message,
 	}
+	if e.Spec.Image.Repository != "" {
+		out.Image = &envImage{Repository: e.Spec.Image.Repository, Tag: e.Spec.Image.Tag}
+	}
+	if d := e.Status.Drift; d != nil {
+		out.Drift = &envDrift{Stale: d.Stale, CommitsBehind: d.CommitsBehind, Policy: e.Spec.Drift.Policy}
+	}
+	return out
 }
 
 func envListResponse(items []v1alpha1.Environment) []envSummary {

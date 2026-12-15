@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { checkHealth } from '../api';
 
+// Forge's own components. In development each is reached through the Vite proxy
+// (vite.config.js), which avoids cross-origin failures that made them look down.
 const SERVICES = [
-  { name: 'API',        url: '/healthz' },
-  { name: 'Gateway',    url: 'http://localhost:8090/healthz' },
-  { name: 'Webhook',    url: 'http://localhost:8082/healthz' },
-  { name: 'Prometheus', url: 'http://localhost:9090/-/ready' },
-  { name: 'Grafana',    url: 'http://localhost:3000/api/health' },
+  { name: 'API',     url: '/healthz' },
+  { name: 'Gateway', url: '/health/gateway' },
+  { name: 'Webhook', url: '/health/webhook' },
 ];
 
 function Svc({ name, url }) {
