@@ -27,9 +27,9 @@ pipeline {
 
         stage('Test') {
             steps {
-                sh 'go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest'
                 sh '''
-                    KUBEBUILDER_ASSETS=$(setup-envtest use 1.31.0 --bin-dir /tmp/envtest-bin -p path)
+                    go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
+                    KUBEBUILDER_ASSETS=$(${HOME}/go/bin/setup-envtest use 1.31.0 --bin-dir /tmp/envtest-bin -p path)
                     export KUBEBUILDER_ASSETS
                     go test -race -count=1 ./...
                 '''
