@@ -129,8 +129,8 @@ func TestPush_UpdatesHeadSHA(t *testing.T) {
 	h, _ := newHandler(env)
 
 	rec := post(t, h, eventPush, pushEvent{
-		Ref:   "refs/heads/pr-42",
-		After: "abc123",
+		Ref:        "refs/heads/pr-42",
+		After:      "abc123",
 		Repository: repository{FullName: "team-a/payments"},
 	})
 	if rec.Code != http.StatusNoContent {
@@ -150,8 +150,8 @@ func TestPullRequest_ReviewRequested_WakesHibernated(t *testing.T) {
 	h, _ := newHandler(env)
 
 	rec := post(t, h, eventPullRequest, prEvent{
-		Action: "review_requested",
-		Number: 42,
+		Action:      "review_requested",
+		Number:      42,
 		PullRequest: pullRequest{Number: 42, Head: ref{SHA: "abc123"}},
 		Repository:  repository{FullName: "team-a/payments"},
 	})
@@ -173,8 +173,8 @@ func TestPullRequest_ReviewRequested_SkipsActiveEnv(t *testing.T) {
 	h, _ := newHandler(env)
 
 	post(t, h, eventPullRequest, prEvent{
-		Action: "review_requested",
-		Number: 42,
+		Action:      "review_requested",
+		Number:      42,
 		PullRequest: pullRequest{Number: 42},
 		Repository:  repository{FullName: "team-a/payments"},
 	})
@@ -190,8 +190,8 @@ func TestPullRequest_SynchronizeUpdatesHeadSHA(t *testing.T) {
 	h, _ := newHandler(env)
 
 	post(t, h, eventPullRequest, prEvent{
-		Action: "synchronize",
-		Number: 42,
+		Action:      "synchronize",
+		Number:      42,
 		PullRequest: pullRequest{Number: 42, Head: ref{SHA: "newsha"}},
 		Repository:  repository{FullName: "team-a/payments"},
 	})
@@ -229,7 +229,7 @@ func TestCheckSuite_Requested_WakesHibernated(t *testing.T) {
 	post(t, h, eventCheckSuite, checkSuiteEvent{
 		Action: "requested",
 		CheckSuite: checkSuite{
-			HeadSHA:     "abc",
+			HeadSHA:      "abc",
 			PullRequests: []pullRequest{{Number: 42}},
 		},
 		Repository: repository{FullName: "team-a/payments"},
@@ -510,8 +510,8 @@ func TestPullRequest_UnknownAction_NoWake(t *testing.T) {
 	h, _ := newHandler(env)
 
 	post(t, h, eventPullRequest, prEvent{
-		Action: "labeled", // not in predictiveActions
-		Number: 42,
+		Action:      "labeled", // not in predictiveActions
+		Number:      42,
 		PullRequest: pullRequest{Number: 42},
 		Repository:  repository{FullName: "team-a/payments"},
 	})
@@ -547,8 +547,8 @@ func TestPatchHeadSHA_Idempotent(t *testing.T) {
 
 	// Same SHA — no patch should happen.
 	post(t, h, eventPullRequest, prEvent{
-		Action: "synchronize",
-		Number: 42,
+		Action:      "synchronize",
+		Number:      42,
 		PullRequest: pullRequest{Number: 42, Head: ref{SHA: "abc123"}},
 		Repository:  repository{FullName: "team-a/payments"},
 	})

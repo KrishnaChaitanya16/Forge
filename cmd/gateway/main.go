@@ -39,13 +39,13 @@ func run() error {
 	}
 
 	var (
-		domain              string
-		apiURL              string
-		apiToken            string
-		listenAddr          string
-		metricsAddr         string
-		maxConcurrentWakes  int
-		maxPendingWakes     int
+		domain             string
+		apiURL             string
+		apiToken           string
+		listenAddr         string
+		metricsAddr        string
+		maxConcurrentWakes int
+		maxPendingWakes    int
 	)
 	flag.StringVar(&domain, "domain", "", "preview URL domain suffix, e.g. preview.local")
 	flag.StringVar(&apiURL, "api-url", "http://forge-api:8080", "base URL of the Forge API server")

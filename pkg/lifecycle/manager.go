@@ -120,7 +120,7 @@ func (m *Manager) evaluateOne(ctx context.Context, env *v1alpha1.Environment) {
 	// which would otherwise mask a shorter PredictiveWakeTTL.
 	if env.Status.RestorationTrigger == v1alpha1.TriggerPredictive && env.Status.RestoredAt != nil {
 		arrived := env.Status.LastActivityAt != nil &&
-			env.Status.LastActivityAt.Time.After(env.Status.RestoredAt.Time)
+			env.Status.LastActivityAt.After(env.Status.RestoredAt.Time)
 		if arrived {
 			metrics.RecordPredictiveWake("hit")
 			m.clearPredictiveTrigger(ctx, env)

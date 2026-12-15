@@ -16,8 +16,8 @@ import (
 
 	"github.com/KrishnaChaitanya16/Forge/pkg/api/v1alpha1"
 	"github.com/KrishnaChaitanya16/Forge/pkg/metrics"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -36,7 +36,7 @@ type envGetter interface {
 // Handler is the Forge gateway HTTP handler.
 type Handler struct {
 	cache         *Cache
-	cacheOverride envGetter // non-nil in tests only
+	cacheOverride envGetter     // non-nil in tests only
 	writer        client.Client // for status patches (lastActivityAt)
 	sem           *RestoreSemaphore
 	lock          *wakeLock

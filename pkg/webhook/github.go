@@ -18,15 +18,15 @@ type pushEvent struct {
 
 // prEvent is the payload for a "pull_request" webhook event.
 type prEvent struct {
-	Action      string     `json:"action"`
-	Number      int        `json:"number"`
+	Action      string      `json:"action"`
+	Number      int         `json:"number"`
 	PullRequest pullRequest `json:"pull_request"`
 	Repository  repository  `json:"repository"`
 }
 
 // reviewEvent is the payload for a "pull_request_review" event.
 type reviewEvent struct {
-	Action      string     `json:"action"`
+	Action      string      `json:"action"`
 	PullRequest pullRequest `json:"pull_request"`
 	Repository  repository  `json:"repository"`
 }
@@ -46,14 +46,14 @@ type workflowRunEvent struct {
 }
 
 type pullRequest struct {
-	Number int    `json:"number"`
-	Head   ref    `json:"head"`
-	Base   ref    `json:"base"`
+	Number int `json:"number"`
+	Head   ref `json:"head"`
+	Base   ref `json:"base"`
 }
 
 type ref struct {
-	Ref  string `json:"ref"`
-	SHA  string `json:"sha"`
+	Ref  string     `json:"ref"`
+	SHA  string     `json:"sha"`
 	Repo repository `json:"repo"`
 }
 
@@ -63,12 +63,12 @@ type repository struct {
 }
 
 type checkSuite struct {
-	HeadSHA     string        `json:"head_sha"`
+	HeadSHA      string        `json:"head_sha"`
 	PullRequests []pullRequest `json:"pull_requests"`
 }
 
 type workflowRun struct {
-	HeadSHA     string        `json:"head_sha"`
+	HeadSHA      string        `json:"head_sha"`
 	PullRequests []pullRequest `json:"pull_requests"`
 }
 

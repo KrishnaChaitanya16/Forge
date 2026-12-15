@@ -49,7 +49,9 @@ func RecordWebhookEvent(eventType string) { webhookEvents.WithLabelValues(eventT
 func RecordWebhookSignatureError() { webhookSignatureErrors.Inc() }
 
 // RecordPredictiveWakeTriggered counts a predictive wake by source event type.
-func RecordPredictiveWakeTriggered(eventType string) { predictiveWakes.WithLabelValues(eventType).Inc() }
+func RecordPredictiveWakeTriggered(eventType string) {
+	predictiveWakes.WithLabelValues(eventType).Inc()
+}
 
 // RecordDriftCheck counts a drift check result. result: stale | clean | error
 func RecordDriftCheck(result string) { driftChecks.WithLabelValues(result).Inc() }

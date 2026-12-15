@@ -213,14 +213,14 @@ func writeClientError(w http.ResponseWriter, err error) {
 // ── response shapes ───────────────────────────────────────────────────────────
 
 type envSummary struct {
-	Name       string                 `json:"name"`
+	Name       string                  `json:"name"`
 	State      v1alpha1.LifecycleState `json:"state"`
-	Repository string                 `json:"repository"`
-	PR         int                    `json:"pullRequest"`
-	Owner      string                 `json:"owner"`
-	Priority   string                 `json:"priority,omitempty"`
-	Namespace  string                 `json:"namespace,omitempty"`
-	CreatedAt  *metav1.Time           `json:"createdAt,omitempty"`
+	Repository string                  `json:"repository"`
+	PR         int                     `json:"pullRequest"`
+	Owner      string                  `json:"owner"`
+	Priority   string                  `json:"priority,omitempty"`
+	Namespace  string                  `json:"namespace,omitempty"`
+	CreatedAt  *metav1.Time            `json:"createdAt,omitempty"`
 }
 
 func envResponse(e *v1alpha1.Environment) envSummary {

@@ -60,8 +60,8 @@ func (d *DriftChecker) Check(ctx context.Context, repo, baseHead, prHead string)
 	}
 
 	var payload struct {
-		Status        string `json:"status"`
-		BehindBy      int    `json:"behind_by"`
+		Status          string `json:"status"`
+		BehindBy        int    `json:"behind_by"`
 		MergeBaseCommit struct {
 			SHA string `json:"sha"`
 		} `json:"merge_base_commit"`

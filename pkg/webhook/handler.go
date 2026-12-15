@@ -25,8 +25,8 @@ const maxBodyBytes = 10 << 20 // 10 MiB
 //  2. Triggers predictive wake-up for PR activity signals.
 //  3. Updates drift status when the base branch advances.
 type Handler struct {
-	client       client.Client
-	drift        *DriftChecker
+	client        client.Client
+	drift         *DriftChecker
 	webhookSecret string
 }
 
