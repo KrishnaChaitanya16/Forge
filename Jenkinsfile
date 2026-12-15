@@ -57,12 +57,7 @@ pipeline {
 
         stage('Push to Docker Hub') {
             steps {
-                // Pull credentials from Vault (dev server seeded by Ansible vault role)
-                sh '''
-                    DH_USER=$(vault kv get -field=username secret/forge/dockerhub)
-                    DH_PASS=$(vault kv get -field=password secret/forge/dockerhub)
-                    echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin
-                '''
+                // Uses credentials cached by `docker login` on the build agent
                 sh "docker push ${DOCKER_HUB_USER}/forge-operator:${IMG_TAG}"
                 sh "docker push ${DOCKER_HUB_USER}/forge-gateway:${IMG_TAG}"
                 sh "docker push ${DOCKER_HUB_USER}/forge-api:${IMG_TAG}"
