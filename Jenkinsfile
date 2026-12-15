@@ -97,9 +97,6 @@ pipeline {
                         --namespace forge-system --create-namespace \
                         --wait --timeout 300s || true
 
-                    helm upgrade --install elk charts/elk \
-                        --namespace forge-logging --create-namespace \
-                        --timeout 60s || true
                 '''
             }
         }
@@ -114,14 +111,6 @@ pipeline {
             }
         }
 
-        stage('Import Kibana Dashboards') {
-            steps {
-                sh '''
-                    KIBANA_URL=http://$(kubectl get nodes -o jsonpath="{.items[0].status.addresses[0].address}"):30601
-                    KIBANA_URL=${KIBANA_URL} bash hack/kibana/import-dashboards.sh || true
-                '''
-            }
-        }
     }
 
     post {
