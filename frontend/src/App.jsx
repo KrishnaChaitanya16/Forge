@@ -4,7 +4,6 @@ import { fetchEnvs } from './api';
 import StateBadge from './components/StateBadge';
 import EnvCard from './components/EnvCard';
 import HealthBar from './components/HealthBar';
-import CreateModal from './components/CreateModal';
 
 const STATES = ['ACTIVE','PROVISIONING','RESTORING','WARM_HIBERNATED','DEEP_HIBERNATED','TERMINATED','PROVISIONING_FAILED','RESTORATION_FAILED'];
 
@@ -38,7 +37,6 @@ function StatCard({ label, value, color }) {
 }
 
 export default function App() {
-  const [modal, setModal] = useState(false);
   const [filter, setFilter] = useState('all');
   const [view, setView] = useState('cards');
   const qc = useQueryClient();
@@ -91,13 +89,6 @@ export default function App() {
               color: 'var(--muted2)', padding: '5px 10px', borderRadius: 6, fontSize: 12,
             }}
           >⟳ Refresh</button>
-          <button
-            onClick={() => setModal(true)}
-            style={{
-              background: 'var(--accent)', border: 'none',
-              color: 'white', padding: '7px 16px', borderRadius: 7, fontSize: 13, fontWeight: 500,
-            }}
-          >+ New Environment</button>
         </div>
       </nav>
 
@@ -153,8 +144,8 @@ export default function App() {
         >
           {isError && (
             <div style={{ padding: '32px', textAlign: 'center', color: 'var(--red)', background: 'var(--red-dim)', borderRadius: 10, border: '1px solid #ef444422' }}>
-              Cannot reach Forge API at <code>localhost:8080</code>. <br/>
-              <span style={{ color: 'var(--muted)', fontSize: 12 }}>Run: kubectl port-forward svc/forge-api 8080:8080 -n forge-system</span>
+              Cannot reach the Forge API. <br/>
+              <span style={{ color: 'var(--muted)', fontSize: 12 }}>Run: kubectl port-forward svc/forge-api 8085:80 -n forge-system</span>
             </div>
           )}
           {isLoading && (
@@ -163,7 +154,7 @@ export default function App() {
           {!isLoading && !isError && filtered.length === 0 && (
             <div style={{ padding: '48px', textAlign: 'center', color: 'var(--muted)', background: 'var(--surface)', borderRadius: 10, border: '1px solid var(--border)' }}>
               No environments {filter !== 'all' ? `in state "${filter.replace(/_/g,' ')}"` : 'yet'}.<br/>
-              <span style={{ fontSize: 12 }}>Click <strong style={{ color: 'var(--accent)' }}>+ New Environment</strong> to create one.</span>
+              <span style={{ fontSize: 12 }}>Environments are created by a pull request (via the webhook) or with <code>kubectl apply</code>.</span>
             </div>
           )}
           {!isLoading && !isError && filtered.length > 0 && view === 'cards' && (
@@ -176,8 +167,6 @@ export default function App() {
           )}
         </Section>
       </main>
-
-      {modal && <CreateModal onClose={() => setModal(false)} />}
 
       <style>{`
         @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
@@ -217,7 +206,7 @@ function EnvTable({ envs }) {
             const drift = status.drift;
             return (
               <tr key={metadata.name} style={{ borderBottom: '1px solid var(--border)' }}>
-                <td style={{ padding: '10px 14px', fontFamily: 'JetBrains Mono', fontSize: 13, fontWeight: 500 }}>{metadata.name}</td>
+                <td style={{ padding: '10px 14px', fontFamily: 'var(--mono)', fontSize: 13, fontWeight: 500 }}>{metadata.name}</td>
                 <td style={{ padding: '10px 14px', color: 'var(--muted2)', fontSize: 13 }}>{spec.repository} / #{spec.pullRequest}</td>
                 <td style={{ padding: '10px 14px' }}><StateBadge state={status.lifecycleState} /></td>
                 <td style={{ padding: '10px 14px', color: 'var(--muted2)', fontSize: 12 }}>{spec.lifecycle?.priority || 'normal'}</td>
@@ -230,7 +219,7 @@ function EnvTable({ envs }) {
                 </td>
                 <td style={{ padding: '10px 14px', fontSize: 12 }}>
                   {status.previewURL
-                    ? <a href={`http://${status.previewURL}`} target="_blank" rel="noreferrer" style={{ fontFamily: 'JetBrains Mono', color: 'var(--accent)' }}>{status.previewURL}</a>
+                    ? <a href={`http://${status.previewURL}`} target="_blank" rel="noreferrer" style={{ fontFamily: 'var(--mono)', color: 'var(--accent)' }}>{status.previewURL}</a>
                     : <span style={{ color: 'var(--muted)' }}>—</span>}
                 </td>
                 <td style={{ padding: '10px 14px', color: 'var(--muted)', fontSize: 12 }}>

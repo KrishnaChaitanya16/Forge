@@ -41,7 +41,7 @@ export default function EnvCard({ env }) {
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
         <div>
-          <div style={{ fontWeight: 600, fontSize: 15, fontFamily: 'JetBrains Mono', marginBottom: 3 }}>
+          <div style={{ fontWeight: 600, fontSize: 15, fontFamily: 'var(--mono)', marginBottom: 3 }}>
             {name}
           </div>
           <div style={{ color: 'var(--muted)', fontSize: 12 }}>
@@ -53,7 +53,7 @@ export default function EnvCard({ env }) {
 
       {/* Meta row */}
       <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-        <Meta label="Image" value={`${spec.image?.repository}:${spec.image?.tag}`} mono />
+        <Meta label="Image" value={spec.image ? `${spec.image.repository}:${spec.image.tag}` : null} mono />
         <Meta label="Priority" value={spec.lifecycle?.priority || 'normal'} />
         <Meta label="Last activity" value={timeAgo(status.lastActivityAt)} />
         {status.expiresAt && (
@@ -86,7 +86,7 @@ export default function EnvCard({ env }) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         {status.previewURL ? (
           <a href={`http://${status.previewURL}`} target="_blank" rel="noreferrer"
-            style={{ fontSize: 12, fontFamily: 'JetBrains Mono', color: 'var(--accent)' }}>
+            style={{ fontSize: 12, fontFamily: 'var(--mono)', color: 'var(--accent)' }}>
             {status.previewURL} ↗
           </a>
         ) : (
@@ -121,7 +121,7 @@ function Meta({ label, value, mono }) {
       <div style={{ fontSize: 10, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.06em', marginBottom: 2 }}>
         {label}
       </div>
-      <div style={{ fontSize: 12, fontFamily: mono ? 'JetBrains Mono' : 'inherit', color: 'var(--muted2)' }}>
+      <div style={{ fontSize: 12, fontFamily: mono ? 'var(--mono)' : 'inherit', color: 'var(--muted2)' }}>
         {value || '—'}
       </div>
     </div>

@@ -120,6 +120,45 @@ func TestGet_Found(t *testing.T) {
 	}
 }
 
+// The dashboard renders from this one response, so it must carry the image,
+// preview URL, activity time and drift state, not just the summary fields.
+func TestGet_IncludesFieldsTheDashboardShows(t *testing.T) {
+	now := metav1.Now()
+	env := makeEnv("payments-pr-42", "ACTIVE")
+	env.Spec.Drift.Policy = "warn"
+	env.Status.PreviewURL = "payments-pr-42.dev.local"
+	env.Status.LastActivityAt = &now
+	env.Status.Message = "environment ready"
+	env.Status.Drift = &v1alpha1.DriftStatus{Stale: true, CommitsBehind: 7}
+
+	_, h := newServer(env)
+	rec := do(t, h, http.MethodGet, "/api/v1/environments/payments-pr-42", "")
+	var got envSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Image == nil || got.Image.Repository != "payments" || got.Image.Tag != "pr-42" {
+		t.Errorf("image = %+v", got.Image)
+	}
+	if got.PreviewURL != "payments-pr-42.dev.local" {
+		t.Errorf("previewURL = %q", got.PreviewURL)
+	}
+	if got.LastActivityAt == nil {
+		t.Error("lastActivityAt missing")
+	}
+	if got.Drift == nil || !got.Drift.Stale || got.Drift.CommitsBehind != 7 || got.Drift.Policy != "warn" {
+		t.Errorf("drift = %+v", got.Drift)
+	}
+}
+
+func TestGet_OmitsDriftBeforeTheFirstCheck(t *testing.T) {
+	_, h := newServer(makeEnv("payments-pr-42", "ACTIVE"))
+	rec := do(t, h, http.MethodGet, "/api/v1/environments/payments-pr-42", "")
+	if strings.Contains(rec.Body.String(), `"drift"`) {
+		t.Errorf("drift should be absent before any drift check: %s", rec.Body.String())
+	}
+}
+
 func TestGet_NotFound(t *testing.T) {
 	_, h := newServer()
 	rec := do(t, h, http.MethodGet, "/api/v1/environments/no-such", "")
