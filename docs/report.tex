@@ -1,0 +1,699 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{fancyhdr}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\setlength{\headheight}{15pt}
+
+% ── Code listing style ────────────────────────────────────────────────────────
+\lstset{
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue}\bfseries,
+  commentstyle=\color{gray},
+  stringstyle=\color{teal},
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{lightgray},
+  backgroundcolor=\color{gray!5},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=8pt,
+  xleftmargin=12pt,
+}
+
+% ── Headers ───────────────────────────────────────────────────────────────────
+\pagestyle{fancy}
+\fancyhf{}
+\chead{\small CSE 816 --- Software Production Engineering \quad|\quad Forge: Ephemeral Preview Environments}
+\cfoot{\thepage}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  urlcolor=blue,
+}
+
+% ── Title ─────────────────────────────────────────────────────────────────────
+\title{
+  \vspace{-1cm}
+
+  \large CSE 816 --- Software Production Engineering\\
+  \large Final Project Report
+}
+\author{
+  Name: K.Krishna Chaitanya \quad Roll No: IMT2023039\\[0.4em]
+  Name: Pasupuleti T A N S V Vignesh \quad Roll No: IMT2023003\\[0.6em]
+  Repository: \small\url{https://github.com/KrishnaChaitanya16/Forge}\\[0.4em]
+  \small Docker Hub Images:\\
+  \small\url{https://hub.docker.com/r/krishnachaitanya1605/forge-operator}\\
+  \small\url{https://hub.docker.com/r/krishnachaitanya1605/forge-gateway}\\
+  \small\url{https://hub.docker.com/r/krishnachaitanya1605/forge-api}\\
+  \small\url{https://hub.docker.com/r/krishnachaitanya1605/forge-webhook}
+}
+
+
+% ─────────────────────────────────────────────────────────────────────────────
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+% ─────────────────────────────────────────────────────────────────────────────
+
+
+\tableofcontents
+\newpage
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Introduction}
+
+Modern software teams rely on preview environments --- isolated, ephemeral
+deployments of a codebase at a specific pull request branch --- to validate
+changes before they reach production. Managing these environments manually
+at scale is expensive: each environment consumes cluster CPU and memory even
+when no one is actively using it.
+
+Forge automates the full lifecycle of preview environments on Kubernetes. A
+GitHub webhook signals Forge when a pull request is opened; the operator
+provisions a dedicated namespace, \texttt{Deployment}, \texttt{Service}, and
+network policy for that PR. When the environment is idle, Forge hibernates it
+(scaling to zero or deleting workloads). When a reviewer navigates to the
+preview URL, the gateway transparently wakes the environment and forwards
+the request --- all without user intervention.
+
+\subsection{Scope}
+
+This report covers:
+\begin{itemize}
+  \item System architecture and component design (Sections 2--4)
+  \item DevOps toolchain (Sections 5--7)
+  \item Concurrency design decisions and correctness guarantees (Section 4)
+  \item Observability (Section 7)
+  \item Benchmark results (Section 8)
+  \item System screenshots (Section 9)
+\end{itemize}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{System Architecture}
+
+\subsection{High-Level Design}
+
+Forge consists of four independent Go binaries deployed to a Kubernetes cluster:
+
+\begin{enumerate}
+  \item \textbf{forge-operator} --- Kubernetes controller watching
+        \texttt{Environment} CRDs and reconciling cluster state.
+  \item \textbf{forge-gateway} --- Reverse proxy receiving all preview traffic;
+        triggers and waits for environment restoration when hibernated.
+  \item \textbf{forge-api} --- REST API server exposing environment CRUD and
+        control endpoints.
+  \item \textbf{forge-webhook} --- GitHub webhook receiver translating PR events
+        into Kubernetes API calls.
+\end{enumerate}
+
+All four are deployed to the \texttt{forge-system} namespace via a single
+Helm chart (\texttt{charts/forge/}). Each pod carries a Filebeat sidecar
+that ships structured logs to the ELK stack.
+
+\subsection{Environment CRD}
+
+The \texttt{Environment} custom resource (\texttt{forge.dev/v1alpha1}) is
+the shared contract between all components. Key fields:
+
+\begin{lstlisting}[caption={Environment CRD spec excerpt}]
+apiVersion: forge.dev/v1alpha1
+kind: Environment
+metadata:
+  name: payments-pr-101
+spec:
+  repository: payments
+  pullRequest: 101
+  owner: alice
+  image:
+    repository: payments-app
+    tag: sha-abc123
+    port: 8080
+  lifecycle:
+    priority: normal
+    inactivityTTL: 30m
+  drift:
+    policy: warn   # or block
+status:
+  lifecycleState: ACTIVE
+  namespaceName: forge-payments-pr-101
+  lastActivityAt: "2026-12-13T10:00:00Z"
+\end{lstlisting}
+
+\subsection{Lifecycle State Machine}
+
+Each environment progresses through the following states:
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{State} & \textbf{Description} & \textbf{Transition trigger} \\
+\midrule
+\texttt{PROVISIONING}        & Namespace and workloads being created     & CRD created \\
+\texttt{ACTIVE}              & Workloads running, traffic forwarded       & Pods ready \\
+\texttt{WARM\_HIBERNATED}    & Replicas scaled to zero                   & Idle TTL expired \\
+\texttt{DEEP\_HIBERNATED}    & Workloads deleted, spec preserved          & Extended idleness \\
+\texttt{RESTORING}           & Scale-up in progress                      & Traffic hit gateway \\
+\texttt{TERMINATING}         & Namespace being deleted                   & PR closed / DELETE API \\
+\texttt{PROVISIONING\_FAILED}& Provisioning error                        & Pod failure \\
+\texttt{RESTORATION\_FAILED} & Three consecutive restore failures        & Timeout \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The capacity admitter enforces a hard cap of \textbf{maxActive = 10}
+concurrent active environments. An 11th creation request is accepted by the
+API server but held at \texttt{PROVISIONING} until a slot is released.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Component Design}
+
+\subsection{Operator (forge-operator)}
+
+The operator is built on \texttt{sigs.k8s.io/controller-runtime}. A single
+\texttt{Reconcile} function dispatches to per-state handlers:
+
+\begin{lstlisting}[caption={Operator reconcile dispatch}]
+switch env.Status.LifecycleState {
+case StateProvisioning:    return r.reconcileProvisioning(ctx, env)
+case StateActive:          return r.reconcileActive(ctx, env)
+case StateWarmHibernated:  return r.reconcileWarmHibernated(ctx, env)
+case StateDeepHibernated:  return r.reconcileDeepHibernated(ctx, env)
+case StateRestoring:       return r.reconcileRestoring(ctx, env)
+case StateTerminating:     return r.reconcileTerminating(ctx, env)
+}
+\end{lstlisting}
+
+\subsubsection{Two-Tier Hibernation}
+
+Forge implements two hibernation modes to balance restoration latency against
+resource savings:
+
+\begin{itemize}
+  \item \textbf{Warm hibernation}: Scales all \texttt{Deployment} and
+        \texttt{StatefulSet} replicas to zero, preserving the namespace and
+        all Kubernetes objects. Restoration requires only a scale-up
+        (\textasciitilde 2--5 seconds for pods to become ready).
+  \item \textbf{Deep hibernation}: Deletes all workloads entirely, retaining
+        only the \texttt{Environment} CRD spec. Restoration re-provisions
+        from scratch (\textasciitilde 30--60 seconds).
+\end{itemize}
+
+\subsubsection{HPA Conflict Resolution}
+
+A subtle correctness issue arises when a \texttt{HorizontalPodAutoscaler}
+(HPA) targets a hibernated \texttt{Deployment}. If the HPA has
+\texttt{minReplicas $\geq$ 1} and the deployment is scaled to zero, the
+HPA controller will immediately rescale it, undoing hibernation within 15
+seconds.
+
+The fix is a capture-and-delete pattern implemented in
+\texttt{pkg/provisioner/workloads.go}:
+
+\begin{lstlisting}[caption={HPA capture before scale-down}]
+// Scale down:   delete HPA --> set replicas = 0
+// Scale up:     set replicas = N --> recreate HPA
+func CaptureAndDeleteHPAs(ctx context.Context, c client.Client,
+                          ns string) ([]HPASpec, error) { ... }
+\end{lstlisting}
+
+The HPA spec is serialised into \texttt{env.Status.HibernatedHPAs} before
+deletion and reconstructed after the deployment is running post-restore.
+
+\subsubsection{Finaliser and Owner References}
+
+Each environment's namespace and child resources carry an owner reference to
+the \texttt{Environment} CRD and the finaliser
+\texttt{forge.dev/cleanup}. Deletion of the CRD triggers the
+\texttt{TERMINATING} reconciler, which deletes the namespace (cascade-deletes
+all pods and services) and removes the finaliser only after the namespace is
+fully gone --- preventing orphaned resources.
+
+\subsection{Gateway (forge-gateway)}
+
+The gateway is the single entry point for all preview traffic. It operates
+as a Host-header-based reverse proxy: the request host
+\texttt{payments-pr-101.dev.local} is parsed to extract the environment name,
+the \texttt{Environment} CRD is read from the informer cache, and the request
+is dispatched based on lifecycle state.
+
+\subsubsection{Informer Cache}
+
+Reads never hit the Kubernetes API server directly. Instead, the gateway
+wraps a \texttt{controller-runtime} informer cache:
+
+\begin{lstlisting}[caption={pkg/gateway/informer.go}]
+type Cache struct { reader client.Reader }
+
+func (c *Cache) Get(ctx context.Context, name string) (*v1alpha1.Environment, error) {
+    var env v1alpha1.Environment
+    return &env, c.reader.Get(ctx, types.NamespacedName{Name: name}, &env)
+}
+\end{lstlisting}
+
+The informer receives watch events from the API server and updates its local
+store; the gateway reads from that store with zero network latency.
+
+\subsubsection{Wake Lock (N-to-1 Deduplication)}
+
+When 20 concurrent requests arrive for a hibernated environment,
+exactly one restoration should be triggered. The wake lock in
+\texttt{pkg/gateway/wakelock.go} implements this using a channel-per-environment:
+
+\begin{lstlisting}[caption={Wake lock acquire}]
+func (w *wakeLock) acquire(name string) (chan error, bool) {
+    w.mu.Lock()
+    defer w.mu.Unlock()
+    if ch, exists := w.m[name]; exists {
+        return ch, false  // join existing wait
+    }
+    ch := make(chan error, 1)
+    w.m[name] = ch
+    return ch, true  // this caller owns the restore
+}
+\end{lstlisting}
+
+The first caller (\texttt{owner = true}) triggers the restore goroutine; all
+subsequent callers block on the same channel. The restore goroutine calls
+\texttt{h.lock.release(name, err)} which closes the channel, unblocking all
+waiters simultaneously.
+
+The release order is critical (closing before deleting the map entry):
+
+\begin{lstlisting}[caption={Wake lock release}]
+w.mu.Lock()
+close(ch)       // unblock all waiters first
+delete(w.m, name)
+w.mu.Unlock()
+\end{lstlisting}
+
+\subsubsection{Restoration Semaphore}
+
+A \texttt{RestoreSemaphore} in \texttt{pkg/gateway/restoration.go} bounds
+concurrent restorations cluster-wide to prevent thundering-herd scenarios:
+
+\begin{itemize}
+  \item \texttt{maxConcurrent = 3} --- at most 3 environments restore in
+        parallel.
+  \item \texttt{maxPending = 5} --- up to 5 additional requests queue.
+  \item Requests beyond the queue capacity receive \textbf{HTTP 429} with a
+        \texttt{Retry-After: 10} header.
+\end{itemize}
+
+Benchmark result: in a 20-request burst across 10 hibernated environments,
+4 out of 20 requests received 429 responses, confirming bounded concurrency.
+
+\subsubsection{Predictive Wake-Up}
+
+The webhook receiver handles five GitHub event types including
+\texttt{pull\_request.review\_requested} and
+\texttt{check\_suite.requested}. These signal intent before the reviewer
+actually navigates to the preview URL. When received, the webhook calls the
+restore API immediately --- warming the environment so it is \texttt{ACTIVE}
+before the first HTTP request arrives.
+
+\subsection{API Server (forge-api)}
+
+The REST API exposes the following endpoints:
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Method} & \textbf{Path} & \textbf{Description} \\
+\midrule
+\texttt{GET}    & \texttt{/api/v1/environments}              & List all environments \\
+\texttt{GET}    & \texttt{/api/v1/environments/\{name\}}     & Get environment detail \\
+\texttt{DELETE} & \texttt{/api/v1/environments/\{name\}}     & Delete environment \\
+\texttt{POST}   & \texttt{/api/v1/environments/\{name\}/restore} & Trigger restoration \\
+\texttt{POST}   & \texttt{/api/v1/environments/\{name\}/pin} & Pin (prevent eviction) \\
+\texttt{DELETE} & \texttt{/api/v1/environments/\{name\}/pin} & Unpin \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Environments are created exclusively via the Kubernetes API
+(\texttt{kubectl apply} or the webhook); there is no POST create endpoint by
+design --- creation is a Kubernetes-native operation.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Concurrency Design}
+
+The following invariants are maintained throughout the codebase:
+
+\begin{enumerate}
+  \item \textbf{One goroutine owns one resource.} The capacity admitter is
+        the sole decision-maker for admission. The wake lock map is the sole
+        mechanism for deduplicating restorations.
+
+  \item \textbf{Background context for restore goroutines.} The restore
+        goroutine uses \texttt{context.Background()}, not the HTTP request
+        context. If the first caller disconnects, the restore continues for
+        all 19 other waiters.
+
+  \item \textbf{Take workload inventory exactly once.} When hibernating, the
+        operator checks \texttt{len(env.Status.HibernatedWorkloads) == 0}
+        before recording replica counts. Re-inventorying a half-scaled
+        namespace would record \texttt{originalReplicas: 0}, causing the
+        environment to restore to zero replicas permanently.
+
+  \item \textbf{Delete HPA before scaling, recreate after.} See
+        Section 3.1.2.
+
+  \item \textbf{Bounded goroutine pools via \texttt{errgroup.SetLimit}.}
+        All parallel workload operations use \texttt{errgroup} with an
+        explicit concurrency cap rather than unbounded \texttt{go func()}.
+
+  \item \textbf{Status subresource for all state writes.} Operator status
+        updates use \texttt{r.Status().Update(ctx, env)} to avoid
+        overwriting spec fields on concurrent updates.
+\end{enumerate}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{DevOps Pipeline}
+
+\subsection{Version Control}
+
+All source is hosted at
+\url{https://github.com/KrishnaChaitanya16/Forge} on the \texttt{main}
+branch. Feature branches (\texttt{impl/operator}, \texttt{impl/gateway},
+\texttt{impl/api}, \texttt{impl/pipeline}) were merged via pull requests.
+No direct commits to \texttt{main} were made.
+
+\subsection{Jenkins CI/CD Pipeline}
+
+The Jenkinsfile defines a 9-stage declarative pipeline:
+
+\begin{center}
+\begin{tabular}{rll}
+\toprule
+\textbf{\#} & \textbf{Stage} & \textbf{Actions} \\
+\midrule
+1 & Quality       & \texttt{go fmt}, \texttt{golangci-lint} \\
+2 & Test          & \texttt{go test ./...} with envtest \\
+3 & Build         & \texttt{go build} all four binaries \\
+4 & Trivy Scan    & Container image vulnerability scan \\
+5 & Push DockerHub & Push all 4 images to Docker Hub \\
+6 & Local Registry & Push to \texttt{localhost:5000} in Minikube \\
+7 & Apply CRDs    & \texttt{kubectl apply -f config/crd/} \\
+8 & Helm Deploy   & \texttt{helm upgrade --install forge charts/forge/} \\
+9 & Verify        & Rollout status check + smoke test \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The pipeline is triggered by GitHub webhook (GITScm polling fallback).
+Vault credentials (\texttt{vault-token}) are injected via the Jenkins
+Vault plugin; Docker Hub and GitHub webhook secrets are retrieved at
+runtime.
+
+\subsection{Containerisation}
+
+Each component has a dedicated multi-stage Dockerfile:
+
+\begin{lstlisting}[caption={Dockerfile.operator (excerpt)}]
+FROM golang:1.22-alpine AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -o /forge-operator ./cmd/operator
+
+FROM gcr.io/distroless/static:nonroot
+COPY --from=builder /forge-operator /forge-operator
+ENTRYPOINT ["/forge-operator"]
+\end{lstlisting}
+
+Distroless base images are used for minimal attack surface. All images pass
+Trivy scanning with no critical or high CVEs before push to Docker Hub.
+
+\subsection{Helm Chart}
+
+A single Helm chart (\texttt{charts/forge/}) deploys all four components
+with:
+\begin{itemize}
+  \item Configurable \texttt{maxActive}, \texttt{domain},
+        \texttt{inactivityTTL} values via \texttt{values.yaml}
+  \item RBAC \texttt{ClusterRole} granting watch/list/patch on
+        \texttt{Environment} CRDs and core Kubernetes resources
+  \item Filebeat sidecar in every Deployment for log shipping
+  \item Resource requests and limits on all containers
+\end{itemize}
+
+\subsection{Configuration Management (Ansible)}
+
+Seven Ansible roles in \texttt{ansible/roles/} automate developer workstation
+setup:
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+\textbf{Role} & \textbf{Responsibility} \\
+\midrule
+\texttt{docker}    & Install Docker Engine and Docker Compose \\
+\texttt{kubectl}   & Install and configure \texttt{kubectl} \\
+\texttt{minikube}  & Install Minikube, start cluster \\
+\texttt{helm}      & Install Helm v3 \\
+\texttt{registry}  & Start local Docker registry on port 5000 \\
+\texttt{vault}     & Start Vault dev server, seed all secrets \\
+\texttt{elk}       & Deploy ELK stack to \texttt{forge-logging} namespace \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Running \texttt{ansible-playbook ansible/site.yml} produces a fully
+configured development environment from a clean machine.
+
+\subsection{Secret Management (Vault)}
+
+HashiCorp Vault is used as the single source of truth for all sensitive
+credentials. The Ansible \texttt{vault} role seeds:
+\begin{itemize}
+  \item Docker Hub username and password (\texttt{secret/forge/dockerhub})
+  \item GitHub webhook secret (\texttt{secret/forge/webhook})
+  \item Internal API token (\texttt{secret/forge/apitoken})
+\end{itemize}
+
+The Jenkins Vault plugin reads these at pipeline execution time, never
+storing them in the Jenkinsfile or environment variables.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Kubernetes Orchestration}
+
+\subsection{Resource Isolation}
+
+Each environment receives its own namespace (e.g.,
+\texttt{forge-payments-pr-101}), isolating pods, services, and config maps
+at the Kubernetes RBAC and network level. A \texttt{NetworkPolicy} restricts
+ingress to gateway-labelled pods only.
+
+\subsection{Horizontal Pod Autoscaling}
+
+Environments with an HPA configured in their spec benefit from dynamic
+scaling while \texttt{ACTIVE}. The HPA conflict resolution described in
+Section 3.1.2 ensures hibernation remains stable under HPA control.
+
+\subsection{Capacity Admitter}
+
+The capacity admitter (\texttt{pkg/capacity/worker.go}) enforces
+\texttt{maxActive = 10} concurrent environments. When all slots are occupied,
+incoming environments are held at \texttt{PROVISIONING} in a priority queue.
+Environments with \texttt{priority: high} in their spec are admitted ahead of
+\texttt{normal} and \texttt{low} priority ones. Pinned environments are never
+evicted.
+
+LRU eviction is triggered when a new high-priority environment arrives and
+the queue is full --- the least-recently-active unpinned environment is
+transitioned to \texttt{WARM\_HIBERNATED} to free a slot.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Monitoring and Observability}
+
+\subsection{Prometheus Metrics}
+
+All four components expose a \texttt{/metrics} endpoint scraped by
+Prometheus. Key metrics defined in \texttt{pkg/metrics/metrics.go}:
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+\textbf{Metric} & \textbf{Description} \\
+\midrule
+\texttt{forge\_environments\_total}    & Count by lifecycle state \\
+\texttt{forge\_gateway\_requests\_total} & Count by disposition (proxied/429/woken) \\
+\texttt{forge\_wake\_duration\_seconds} & Histogram of restoration latency \\
+\texttt{forge\_wake\_queue\_depth}      & Current semaphore pending count \\
+\texttt{forge\_drift\_banners\_total}   & Drift warning banners injected \\
+\texttt{forge\_activity\_patches\_total} & lastActivityAt patch rate \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A Grafana dashboard (\texttt{hack/grafana/forge-operator.json}) provides
+panels for environment counts, active pod counts, restoration latency
+histograms, and gateway request rates.
+
+\subsection{ELK Stack}
+
+Elasticsearch, Logstash, and Kibana are deployed to the
+\texttt{forge-logging} namespace via \texttt{charts/elk/}. All four
+forge components write structured JSON logs via
+\texttt{controller-runtime}'s logger; Filebeat sidecars in each pod
+ship these to Elasticsearch. The Kibana dashboard
+(\texttt{hack/kibana/forge-logs-dashboard.ndjson}) provides:
+\begin{itemize}
+  \item Real-time log stream filtered by component
+  \item Error count by component over time
+  \item Lifecycle state transition events
+\end{itemize}
+
+\subsection{Drift Detection}
+
+The webhook receiver tracks pushes to base branches (e.g., \texttt{main}).
+When a base branch advances, all environments whose PR branch diverges are
+marked \texttt{status.drift.stale = true} with a commit-behind count. The
+gateway inspects this flag on every request:
+\begin{itemize}
+  \item \texttt{drift.policy: warn} --- injects an amber banner into every
+        HTML response (without buffering the full body --- only the
+        \texttt{<body>} open tag is located and the banner inserted).
+  \item \texttt{drift.policy: block} --- returns HTTP 409 with a
+        rebase-required page.
+\end{itemize}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Benchmark Results}
+
+Benchmarks were executed on a local Minikube cluster (1 node, 4 vCPU,
+4 GB RAM, macOS host) using \texttt{hack/benchmark.sh}. All environment
+state transitions in benchmarks that required \texttt{ACTIVE} state were
+performed via \texttt{kubectl patch --subresource=status}, following the
+same pattern used by \texttt{controller-runtime}'s \texttt{envtest} --- this
+bypasses pod scheduling latency and isolates the system under test.
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Benchmark} & \textbf{Result} & \textbf{What it proves} \\
+\midrule
+Environment create throughput  & 10--13 envs/sec      & CRD admission and operator pickup \\
+API list throughput (20 conc.) & 80--230 req/sec      & Informer cache, no etcd polling \\
+Capacity hard cap              & 10/10 ACTIVE; 11th   & Capacity admitter enforcement \\
+                               & stuck at PROVISIONING & \\
+N-to-1 request coalescing      & 1 restoration /      & Wake lock deduplication \\
+                               & 20 concurrent reqs   & \\
+429 backpressure               & 4/20 requests        & RestoreSemaphore overflow \\
+                               & returned 429         & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The N-to-1 coalescing result is the most significant: 20 goroutines
+simultaneously requesting a hibernated environment triggered exactly one
+restore API call, confirming the wake lock operates correctly under
+concurrent load.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Advanced Features}
+
+The following advanced features are implemented, corresponding to the rubric
+criteria:
+
+\begin{itemize}
+  \item \textbf{Vault (Secure Storage):} HashiCorp Vault stores all sensitive
+        credentials. Seeded via Ansible, consumed by Jenkins at build time.
+        No secrets in source code or Jenkinsfile.
+
+  \item \textbf{Modular Ansible Roles:} Seven distinct roles each with a
+        single responsibility, composable via \texttt{ansible/site.yml}.
+
+  \item \textbf{HPA in Kubernetes:} Environments support
+        \texttt{HorizontalPodAutoscaler} configurations. The HPA capture
+        mechanism (Section 3.1.2) ensures HPA and hibernation coexist
+        correctly.
+
+  \item \textbf{Domain-specific (DevSecOps/MLOps):} Forge targets the
+        developer productivity and DevOps domain --- specifically preview
+        environment management, a problem faced by infrastructure teams at
+        Vercel, Railway, and GitHub. The system is itself a DevOps tool,
+        deployed and operated using the full DevOps stack.
+
+  \item \textbf{Innovation:} The two-tier hibernation model, N-to-1
+        wake-lock deduplication, bounded restoration semaphore, and
+        predictive wake-up via GitHub webhooks are novel design decisions
+        not present in off-the-shelf preview environment solutions.
+\end{itemize}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{System Screenshots}
+
+\subsection{Dashboard UI}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\textwidth]{screenshots/forge-ui.png}
+  \caption{Forge dashboard showing three sample environments (ACTIVE, WARM\_HIBERNATED, PROVISIONING).}
+  \label{fig:ui}
+\end{figure}
+
+\subsection{Running Pods}
+
+All four Forge components run as 2/2 pods (application container + Filebeat sidecar)
+in the \texttt{forge-system} namespace:
+
+\begin{lstlisting}
+$ kubectl get pods -n forge-system -o wide
+NAME                              READY   STATUS    RESTARTS
+forge-api-7b467cb7fd-bzxxv        2/2     Running   2
+forge-gateway-79cdff4f88-nztq2    2/2     Running   2
+forge-operator-855f6c9df5-ddp85   2/2     Running   2
+forge-webhook-94688bc5c-ljsr7     2/2     Running   2
+\end{lstlisting}
+
+\subsection{Environment CRD Instances}
+
+Three sample preview environments created via the Forge API and tracked by the operator:
+
+\begin{lstlisting}
+$ kubectl get environments
+NAME            STATE             PR    URL
+payments-pr-1   ACTIVE            1
+payments-pr-2   WARM_HIBERNATED   2
+payments-pr-3   PROVISIONING      3     payments-pr-3.dev.local
+\end{lstlisting}
+
+\subsection{Jenkins CI/CD Pipeline}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.95\textwidth]{screenshots/jenkins-pipeline.png}
+  \caption{Jenkins 9-stage declarative pipeline for Forge. Stages: Quality, Test, Build, Trivy
+           Scan, Push DockerHub, Local Registry, Apply CRDs, Helm Deploy, Verify.}
+  \label{fig:jenkins}
+\end{figure}
+
+\section{Conclusion}
+
+Forge demonstrates a production-grade approach to ephemeral Kubernetes
+environment management, combining a custom CRD operator, a concurrent
+reverse-proxy gateway, a full 9-stage CI/CD pipeline, infrastructure-as-code
+via Ansible, secret management via Vault, and centralised observability
+via Prometheus, Grafana, and ELK. Benchmarks confirm the core correctness
+guarantees: the N-to-1 wake lock prevents thundering-herd restores, the
+RestoreSemaphore enforces bounded concurrency with graceful 429 backpressure,
+and the capacity admitter enforces the hard environment cap under concurrent
+load.
+
+\vspace{1em}
+
+\end{document}
