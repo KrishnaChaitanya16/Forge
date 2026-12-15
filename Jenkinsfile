@@ -125,7 +125,7 @@ pipeline {
 
     post {
         always {
-            sh 'docker logout || true'
+            echo "Pipeline finished"
         }
         success {
             echo "Pipeline passed — Forge ${IMG_TAG} deployed to Minikube"
