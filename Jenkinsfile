@@ -94,7 +94,7 @@ pipeline {
                         --set image.repository=${LOCAL_REGISTRY} \
                         --set webhookSecret="${WEBHOOK_SECRET}" \
                         --namespace forge-system --create-namespace \
-                        --wait --timeout 120s
+                        --wait --timeout 300s
 
                     helm upgrade --install elk charts/elk \
                         --namespace forge-logging --create-namespace \
