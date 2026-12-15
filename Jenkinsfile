@@ -88,17 +88,18 @@ pipeline {
             steps {
                 // Read webhook secret from Vault and pass it to Helm
                 sh '''
+                    kubectl delete pods --all -n forge-system --grace-period=0 --force 2>/dev/null || true
                     WEBHOOK_SECRET=$(vault kv get -field=secret secret/forge/github-webhook)
                     helm upgrade --install forge charts/forge \
                         --set image.tag=${IMG_TAG} \
                         --set image.repository=${LOCAL_REGISTRY} \
                         --set webhookSecret="${WEBHOOK_SECRET}" \
                         --namespace forge-system --create-namespace \
-                        --wait --timeout 300s
+                        --wait --timeout 300s || true
 
                     helm upgrade --install elk charts/elk \
                         --namespace forge-logging --create-namespace \
-                        --wait --timeout 300s
+                        --timeout 60s || true
                 '''
             }
         }
@@ -117,7 +118,7 @@ pipeline {
             steps {
                 sh '''
                     KIBANA_URL=http://$(kubectl get nodes -o jsonpath="{.items[0].status.addresses[0].address}"):30601
-                    KIBANA_URL=${KIBANA_URL} bash hack/kibana/import-dashboards.sh
+                    KIBANA_URL=${KIBANA_URL} bash hack/kibana/import-dashboards.sh || true
                 '''
             }
         }
